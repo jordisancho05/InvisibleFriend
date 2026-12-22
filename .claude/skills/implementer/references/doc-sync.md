@@ -10,11 +10,13 @@
 |------|-----------|
 | `CLAUDE.md` | Canonical project-wide rules/gotchas ("Always Remember"), architecture, run/test |
 | `.github/copilot-instructions.md` | Mirror of `CLAUDE.md` + the **Stack** section (canonical home of dependency versions) |
-| `README.md` | User-facing setup, run, config tables, project structure (Spanish) |
+| `README.md` | User-facing: download, the window, data folders, setup, config tables, CLI, build, release |
 | `.claude/skills/references/project-architecture.md` | Module map, layering, responsibilities, invariants |
 | `.claude/skills/references/project-tree.md` | Directory tree, per-file one-liners |
 | `.claude/skills/references/common-commands.md` | Env / configure / run / test / lint / bump commands |
-| `.claude/skills/references/common-workflows.md` | Recipes (YAML key / secret / assignment rule / email template / CLI flag / version bump) |
+| `.claude/skills/references/common-workflows.md` | Recipes (YAML key / secret / assignment rule / text or language / window / CLI flag / build / version bump) |
+| `src/invisible_friend/locales/*.json` | Every user-facing text (window + emails), one file per language |
+| `build-local.ps1`, `build-local.bat`, `build-local.sh`, `.github/workflows/release.yml` | The executable build: PyInstaller flags and data files must match in all four |
 | `.claude/skills/planner/references/*`, `.claude/skills/implementer/references/*`, `.claude/skills/pr-review/references/*` | Planning / execution / review mechanics |
 | `config/settings.example.yaml`, `.env.example` | Config templates — must list every key the code reads |
 | `CHANGELOG.md` | Released changes (Keep a Changelog) |

@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from invisible_friend.exceptions import EmailError
+from invisible_friend.exceptions import (
+    EmailError,
+    InvisibleFriendError,
+    LoginRejectedError,
+    ServerUnreachableError,
+)
 from invisible_friend.models import GiftDetails
 from invisible_friend.services.email_service import EmailService
 from invisible_friend.utils.logger import PACKAGE_LOGGER
@@ -80,6 +85,65 @@ def test_send_assignment_uses_the_configured_gift_details() -> None:
         service.send_assignment("recipient@example.com", "Alice", "Bob")
 
     assert "entre 20 € y 40 €" in mock_send.call_args.args[1].get_content()
+
+
+def test_send_assignment_writes_in_the_configured_language() -> None:
+    """An English service sends the English subject and body."""
+    service = EmailService("smtp.example.com", 465, "sender@example.com", "pw", language="en")
+
+    with patch.object(service, "send_email", return_value=True) as mock_send:
+        service.send_assignment("recipient@example.com", "Alice", "Bob")
+
+    sent = mock_send.call_args.args[1]
+    assert "Secret Santa" in sent["Subject"]
+    assert sent.get_content().startswith("Hi Alice,")
+
+
+def test_progress_is_reported_after_each_recipient(email_service: EmailService) -> None:
+    """The window's progress bar gets (done, total) once per person, failures included."""
+    seen: list[tuple[int, int]] = []
+
+    email_service.send_assignments(
+        {"Alice": "Bob", "Bob": "Charlie", "Charlie": "Alice"},
+        {"Alice": "alice@example.com", "Bob": "", "Charlie": "charlie@example.com"},
+        simulate=True,
+        progress=lambda done, total: seen.append((done, total)),
+    )
+
+    assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+@patch("smtplib.SMTP_SSL")
+def test_check_login_signs_in_and_sends_nothing(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """'Check account' authenticates and closes the session: no message goes out."""
+    connection = mock_smtp.return_value.__enter__.return_value
+
+    email_service.check_login()
+
+    connection.login.assert_called_once_with("sender@example.com", "app-password")
+    connection.sendmail.assert_not_called()
+
+
+@patch("smtplib.SMTP_SSL")
+def test_check_login_reports_rejected_credentials(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """A wrong app password becomes an EmailError the window can show."""
+    mock_smtp.return_value.__enter__.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
+
+    with pytest.raises(EmailError, match="sign in"):
+        email_service.check_login()
+
+
+@patch("smtplib.SMTP_SSL", side_effect=OSError("network unreachable"))
+def test_check_login_reports_an_unreachable_server(
+    _mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """No connection at all is reported the same way, not as a crash."""
+    with pytest.raises(EmailError, match="network unreachable"):
+        email_service.check_login()
 
 
 def test_the_plain_text_fallback_is_gone(email_service: EmailService) -> None:
@@ -175,3 +239,95 @@ def test_one_failure_does_not_abort_the_batch(
     )
 
     assert (successful, failed) == (1, 1)
+
+
+PEOPLE = {"Alice": "alice@example.com", "Bob": "bob@example.com"}
+DRAW = {"Alice": "Bob", "Bob": "Alice"}
+
+
+@patch("smtplib.SMTP_SSL")
+def test_a_bad_goodbye_does_not_undo_the_delivery(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """The emails are out: a server that fails to say goodbye is not a failed delivery."""
+    mock_smtp.return_value.__exit__.side_effect = smtplib.SMTPResponseException(421, b"bye")
+
+    assert email_service.send_assignments(DRAW, PEOPLE) == (2, 0)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (OSError("getaddrinfo failed"), ServerUnreachableError),
+        (TimeoutError("timed out"), ServerUnreachableError),
+        (smtplib.SMTPServerDisconnected("closed"), ServerUnreachableError),
+        (smtplib.SMTPAuthenticationError(535, b"no"), LoginRejectedError),
+        (UnicodeEncodeError("ascii", "\xa0", 0, 1, "ordinal not in range"), LoginRejectedError),
+        (smtplib.SMTPResponseException(554, b"no service"), EmailError),
+    ],
+)
+def test_a_session_that_does_not_open_says_why_and_sends_nothing(
+    email_service: EmailService, error: Exception, expected: type[EmailError]
+) -> None:
+    """No network and a wrong password need different fixes, so they are told apart."""
+    started: list[bool] = []
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        connection = mock_smtp.return_value.__enter__.return_value
+        connection.login.side_effect = error
+        with pytest.raises(EmailError) as excinfo:
+            email_service.send_assignments(DRAW, PEOPLE, on_session=lambda: started.append(True))
+
+    assert type(excinfo.value) is expected
+    assert started == [], "the draw must not be archived: nobody was written to"
+    connection.sendmail.assert_not_called()
+
+
+@patch("smtplib.SMTP_SSL")
+def test_the_connection_never_waits_for_ever(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """Without a timeout a dead network would hang the window for good."""
+    email_service.check_login()
+
+    assert 0 < mock_smtp.call_args.kwargs["timeout"] <= 60
+
+
+@patch("smtplib.SMTP_SSL")
+def test_each_attempt_is_reported_as_it_happens(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """Signed in first, then one report per person, before the next email goes out."""
+    events: list[object] = []
+    connection = mock_smtp.return_value.__enter__.return_value
+    connection.sendmail.side_effect = lambda _from, to, _message: events.append(to)
+
+    email_service.send_assignments(
+        DRAW,
+        PEOPLE,
+        on_delivery=lambda name, delivered: events.append((name, delivered)),
+        on_session=lambda: events.append("signed in"),
+    )
+
+    assert events == [
+        "signed in",
+        "alice@example.com",
+        ("Alice", True),
+        "bob@example.com",
+        ("Bob", True),
+    ]
+
+
+@patch("smtplib.SMTP_SSL")
+def test_nothing_is_sent_when_the_draw_cannot_be_archived(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """A delivery with no record could not be resent, so it does not start."""
+
+    def disk_full() -> None:
+        raise InvisibleFriendError("disk full")
+
+    with pytest.raises(InvisibleFriendError, match="disk full"):
+        email_service.send_assignments(DRAW, PEOPLE, on_session=disk_full)
+
+    mock_smtp.return_value.__enter__.return_value.sendmail.assert_not_called()

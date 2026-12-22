@@ -30,11 +30,14 @@ defines **how the tests themselves are written**.
   without an email counts as failed and doesn't raise. An SMTP error must surface as `EmailError`.
   E.g. `tests/test_email_service.py`.
 - **Templates** (`templates/email_template.py`) → pure string assertions: the rendered body contains
-  the recipient's name and their assigned person. Copy stays Spanish.
+  the recipient's name and their assigned person, in each language (copy from `locales/*.json`).
+- **The window** (`gui/`) → behaviour through `GuiController` with SMTP patched and no Tk
+  (`tests/test_gui_controller.py`); Tk smoke tests skip themselves without a display.
 - **Config** (`config.py`) → write a temp YAML with `tmp_path` and point `Config` at it; assert
   parsed values and defaults, and that a missing file / malformed YAML raises `ConfigError`. Secrets
   via `monkeypatch.setenv` / `delenv` (`MAILSENDER`, `PASSWORD`) → missing raises `ConfigError`.
-  **Never** read the real `config/settings.yaml` or `.env` in a test. E.g. `tests/test_config.py`.
+  **Never** read a real settings file, `.env` or app folder in a test (the autouse fixture points
+  `INVISIBLE_FRIEND_HOME` at a temporary folder). E.g. `tests/test_config.py`.
 - **File I/O** (`utils/file_handler.py`) → `tmp_path`; assert the round-trip and the UTF-8 /
   `ensure_ascii=False` behavior (accented names survive). E.g. `tests/test_file_handler.py`.
 

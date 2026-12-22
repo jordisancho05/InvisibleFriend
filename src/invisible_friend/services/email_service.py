@@ -7,16 +7,25 @@ name belongs in the inbox, not in `logs/`.
 
 import smtplib
 import ssl
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from email.message import EmailMessage
 
-from invisible_friend.exceptions import EmailError
+from invisible_friend.exceptions import (
+    EmailError,
+    LoginRejectedError,
+    ServerUnreachableError,
+)
+from invisible_friend.i18n import DEFAULT_LANGUAGE
 from invisible_friend.models import GiftDetails
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Seconds to wait for the server at each step. Without a limit a dead network
+# would keep a delivery (and the window, which waits for it) hanging for ever.
+SMTP_TIMEOUT = 30
 
 
 class EmailService:
@@ -29,6 +38,7 @@ class EmailService:
         email_sender: str,
         password: str,
         gift: GiftDetails | None = None,
+        language: str = DEFAULT_LANGUAGE,
     ) -> None:
         """
         Initialize the email service.
@@ -39,12 +49,14 @@ class EmailService:
             email_sender: Sender email address
             password: Sender password
             gift: Exchange date and budget for the email body; the defaults when omitted
+            language: Language code the emails are written in
         """
         self.smtp_server = smtp_server
         self.smtp_port = smtp_port
         self.email_sender = email_sender
         self.password = password
         self.gift = gift if gift is not None else GiftDetails()
+        self.language = language
 
     def create_email(self, recipient: str, subject: str, body: str) -> EmailMessage:
         """
@@ -70,13 +82,50 @@ class EmailService:
         """
         Open one authenticated SMTP session.
 
+        Only a failure to open it is an error. Once the messages are out, a server
+        that says goodbye badly changes nothing: raising then would report a
+        delivery that did happen as one that did not.
+
         Yields:
             A logged-in SMTP_SSL connection, closed on exit
+
+        Raises:
+            ServerUnreachableError: If there is no connection to the server
+            LoginRejectedError: If the server refuses the credentials
+            EmailError: If the session cannot be opened for any other reason
         """
         context = ssl.create_default_context()
-        with smtplib.SMTP_SSL(self.smtp_server, self.smtp_port, context=context) as smtp:
-            smtp.login(self.email_sender, self.password)
-            yield smtp
+        stage = "opening"
+        try:
+            with smtplib.SMTP_SSL(
+                self.smtp_server, self.smtp_port, context=context, timeout=SMTP_TIMEOUT
+            ) as smtp:
+                smtp.login(self.email_sender, self.password)
+                stage = "open"
+                yield smtp
+                stage = "closing"
+        except (OSError, UnicodeError) as e:  # smtplib's own errors are OSErrors too
+            if stage == "open":
+                raise  # the caller's own failure, not the session's
+            if stage == "opening":
+                raise self._opening_error(e) from e
+            logger.warning("The server closed the session with an error, ignored: %s", e)
+
+    def _opening_error(self, error: Exception) -> EmailError:
+        """What stopped the session from opening, as the error the window can explain."""
+        # A password that is not ASCII cannot even be offered to the server.
+        if isinstance(error, (smtplib.SMTPAuthenticationError, UnicodeError)):
+            failure: EmailError = LoginRejectedError(
+                f"Could not sign in to {self.smtp_server}: {error}"
+            )
+        elif isinstance(error, smtplib.SMTPServerDisconnected) or not isinstance(
+            error, smtplib.SMTPException
+        ):
+            failure = ServerUnreachableError(f"Could not reach {self.smtp_server}: {error}")
+        else:
+            failure = EmailError(f"Could not open the SMTP session: {error}")
+        logger.error("%s", failure)
+        return failure
 
     def send_email(
         self,
@@ -139,12 +188,18 @@ class EmailService:
         Raises:
             EmailError: If sending fails (raised by `send_email`, not re-wrapped)
         """
-        body = EmailTemplate.render_body(person_name, assigned_person, self.gift)
-        email = self.create_email(recipient, EmailTemplate.SUBJECT, body)
+        body = EmailTemplate.render_body(person_name, assigned_person, self.gift, self.language)
+        email = self.create_email(recipient, EmailTemplate.subject(self.language), body)
         return self.send_email(recipient, email, connection)
 
     def send_assignments(
-        self, assignments: dict[str, str], emails: dict[str, str], simulate: bool = False
+        self,
+        assignments: dict[str, str],
+        emails: dict[str, str],
+        simulate: bool = False,
+        progress: Callable[[int, int], None] | None = None,
+        on_delivery: Callable[[str, bool], None] | None = None,
+        on_session: Callable[[], None] | None = None,
     ) -> tuple[int, int]:
         """
         Send emails to multiple people over a single SMTP session.
@@ -153,6 +208,10 @@ class EmailService:
             assignments: Dict {person_name: secret_friend}
             emails: Dict {name: email}
             simulate: If True, only simulate without sending
+            progress: Called with (done, total) after each recipient (the window's bar)
+            on_delivery: Called with (person_name, delivered) right after each attempt
+            on_session: Called once signed in, before the first email goes out. If it
+                raises, nothing is sent
 
         Returns:
             Tuple (successful, failed)
@@ -160,43 +219,116 @@ class EmailService:
         Raises:
             EmailError: If the SMTP session cannot be opened at all
         """
+
+        def send_one(name: str, recipient: str, connection: smtplib.SMTP_SSL | None) -> None:
+            self.send_assignment(recipient, name, assignments[name], connection)
+
+        return self._send_many(
+            list(assignments), emails, send_one, "Email", simulate, progress, on_delivery,
+            on_session,
+        )  # fmt: skip
+
+    def send_test_emails(
+        self,
+        emails: dict[str, str],
+        progress: Callable[[int, int], None] | None = None,
+        on_delivery: Callable[[str, bool], None] | None = None,
+    ) -> tuple[int, int]:
+        """
+        Send everyone a test email that reveals nothing, to check their address works.
+
+        Args:
+            emails: Dict {name: email}
+            progress: Called with (done, total) after each recipient
+            on_delivery: Called with (person_name, delivered) right after each attempt
+
+        Returns:
+            Tuple (successful, failed)
+
+        Raises:
+            EmailError: If the SMTP session cannot be opened at all
+        """
+
+        def send_one(name: str, recipient: str, connection: smtplib.SMTP_SSL | None) -> None:
+            body = EmailTemplate.render_test_body(name, self.language)
+            email = self.create_email(recipient, EmailTemplate.test_subject(self.language), body)
+            self.send_email(recipient, email, connection)
+
+        return self._send_many(
+            list(emails), emails, send_one, "Test email", False, progress, on_delivery
+        )
+
+    def _send_many(
+        self,
+        names: list[str],
+        emails: dict[str, str],
+        send_one: Callable[[str, str, smtplib.SMTP_SSL | None], None],
+        label: str,
+        simulate: bool,
+        progress: Callable[[int, int], None] | None,
+        on_delivery: Callable[[str, bool], None] | None,
+        on_session: Callable[[], None] | None = None,
+    ) -> tuple[int, int]:
+        """One session for a whole batch; a person who fails never stops the rest."""
         successful = 0
         failed = 0
+        total = len(names)
 
-        logger.info("Starting email delivery%s", " (SIMULATION)" if simulate else "")
+        logger.info("Starting %s delivery%s", label.lower(), " (SIMULATION)" if simulate else "")
 
-        try:
-            with ExitStack() as stack:
-                # One login for the whole batch: authenticating once per
-                # recipient is what makes Gmail flag the account mid-delivery.
-                # Simulating enters no session at all.
-                connection = None if simulate else stack.enter_context(self._session())
+        with ExitStack() as stack:
+            # One login for the whole batch: authenticating once per
+            # recipient is what makes Gmail flag the account mid-delivery.
+            # Simulating enters no session at all.
+            connection = None if simulate else stack.enter_context(self._session())
+            if on_session is not None:
+                on_session()
 
-                for person_name, assigned_person in assignments.items():
-                    recipient_email = emails.get(person_name)
-
-                    if not recipient_email:
-                        logger.warning("No email for %s, skipping", person_name)
-                        failed += 1
-                        continue
-
-                    if simulate:
-                        logger.info("Email simulated to %s", person_name)
-                        successful += 1
-                        continue
-
-                    try:
-                        self.send_assignment(
-                            recipient_email, person_name, assigned_person, connection
-                        )
-                        logger.info("Email sent to %s", person_name)
-                        successful += 1
-                    except EmailError:
-                        failed += 1
-        except smtplib.SMTPException as e:
-            error_msg = f"Could not open the SMTP session: {e}"
-            logger.error(error_msg)
-            raise EmailError(error_msg) from e
+            for done, name in enumerate(names, 1):
+                delivered = self._deliver(name, emails, connection, simulate, send_one, label)
+                if delivered:
+                    successful += 1
+                else:
+                    failed += 1
+                if on_delivery is not None:
+                    on_delivery(name, delivered)
+                if progress is not None:
+                    progress(done, total)
 
         logger.info("Delivery finished: %s successful, %s failed", successful, failed)
         return successful, failed
+
+    @staticmethod
+    def _deliver(
+        name: str,
+        emails: dict[str, str],
+        connection: smtplib.SMTP_SSL | None,
+        simulate: bool,
+        send_one: Callable[[str, str, smtplib.SMTP_SSL | None], None],
+        label: str,
+    ) -> bool:
+        """Send (or simulate) one person's email; False when it could not go out."""
+        recipient_email = emails.get(name)
+        if not recipient_email:
+            logger.warning("No email for %s, skipping", name)
+            return False
+        if simulate:
+            logger.info("%s simulated to %s", label, name)
+            return True
+        try:
+            send_one(name, recipient_email, connection)
+        except EmailError:
+            return False
+        logger.info("%s sent to %s", label, name)
+        return True
+
+    def check_login(self) -> None:
+        """
+        Sign in to the SMTP server and close the session, sending nothing.
+
+        Raises:
+            EmailError: If the server cannot be reached or rejects the credentials
+        """
+        with self._session():
+            pass
+        logger.info("Signed in to %s as the sender; nothing was sent", self.smtp_server)

@@ -1,9 +1,9 @@
 """Centralized project logger.
 
 `get_logger()` returns the standard per-module logger; the handlers live on the
-package logger and are attached once by `configure_logging()`, which the CLI
-calls before anything else. Nothing is configured at import time, so importing
-the package neither creates `logs/` nor writes a line.
+package logger and are attached once by `configure_logging()`, which the CLI and
+the window call before anything else. Nothing is configured at import time, so
+importing the package neither creates the log folder nor writes a line.
 
 The level is the privacy switch: the assignment detail is logged at DEBUG, so a
 normal run (INFO) never records who was drawn for whom. Only `--debug` does.
@@ -14,8 +14,9 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from invisible_friend.paths import app_paths
+
 PACKAGE_LOGGER = "invisible_friend"
-DEFAULT_LOG_DIR = Path("logs")
 LOG_FILENAME = "invisible_friend.log"
 MAX_BYTES = 1_000_000
 BACKUP_COUNT = 3
@@ -39,7 +40,9 @@ def get_logger(name: str = PACKAGE_LOGGER) -> logging.Logger:
     return logging.getLogger(name)
 
 
-def configure_logging(debug: bool = False, log_dir: Path = DEFAULT_LOG_DIR) -> None:
+def configure_logging(
+    debug: bool = False, log_dir: Path | None = None, console: bool = True
+) -> None:
     """
     Attach the console and rotating-file handlers to the package logger.
 
@@ -49,8 +52,12 @@ def configure_logging(debug: bool = False, log_dir: Path = DEFAULT_LOG_DIR) -> N
     Args:
         debug: If True, record DEBUG (includes the assignment detail);
             otherwise INFO, which never names a receiver
-        log_dir: Directory for the log file, created if missing
+        log_dir: Directory for the log file, created if missing (the app's log
+            folder by default)
+        console: Also log to stdout. The window passes False: under pythonw
+            there is no console to write to
     """
+    log_dir = app_paths().log_dir if log_dir is None else log_dir
     level = logging.DEBUG if debug else logging.INFO
     logger = logging.getLogger(PACKAGE_LOGGER)
     logger.setLevel(level)
@@ -65,13 +72,14 @@ def configure_logging(debug: bool = False, log_dir: Path = DEFAULT_LOG_DIR) -> N
         "%(asctime)s - %(name)s - %(levelname)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
 
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(level)
-    console_handler.setFormatter(formatter)
-    # Force UTF-8 on Windows: the console output carries emoji.
-    if hasattr(console_handler.stream, "reconfigure"):
-        console_handler.stream.reconfigure(encoding="utf-8", errors="replace")
-    logger.addHandler(console_handler)
+    if console and sys.stdout is not None:
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setLevel(level)
+        console_handler.setFormatter(formatter)
+        # Force UTF-8 on Windows: the console output carries emoji.
+        if hasattr(console_handler.stream, "reconfigure"):
+            console_handler.stream.reconfigure(encoding="utf-8", errors="replace")
+        logger.addHandler(console_handler)
 
     log_dir.mkdir(parents=True, exist_ok=True)
     file_handler = RotatingFileHandler(

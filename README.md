@@ -1,327 +1,251 @@
-# 🎁 Invisible Friend - Scalable Secret Santa System
+# 🎁 Invisible Friend - Secret Santa organiser
 
-A professional, scalable application to generate and send **Secret Santa** (Amigo Invisible) assignments, with restriction validation, robust error handling, centralized logging and unit tests.
+Organise a **Secret Santa** (Amigo Invisible): list the people, mark who must not draw whom, make
+the draw and email everyone the person they give a gift to. Keep several events apart (Christmas,
+Epiphany...), each with its own people. Use the Christmas-themed window or the command line; both
+share the same settings.
 
 ## 🌟 Features
 
-✅ **Smart assignment generation** - Cyclic algorithm that forms a perfect cycle
-✅ **Restriction validation** - Avoids configurable forbidden pairs
-✅ **Email delivery** - Gmail SMTP integration
-✅ **Explicit sending** - Simulates by default; only `--send` opens a real connection
-✅ **Centralized configuration** - YAML + environment variables
-✅ **Full type hints** - Checked with mypy
-✅ **Extensive logging** - Event and error tracing
-✅ **Unit tests** - 73 tests, 97% coverage
-✅ **Robust error handling** - Specific exceptions
-✅ **Scalable architecture** - Separation of concerns
+✅ **Christmas window** - Tkinter app with a guided tour, separate windows to add people and restrictions
+✅ **Events** - Several Secret Santas (Christmas, Epiphany...), each with its own people, restrictions, gift and history
+✅ **Who takes part** - Leave someone out of one draw without deleting them or their restrictions
+✅ **Fair, valid draw** - One single cycle: everyone gives once and receives once, nobody draws themselves
+✅ **Restrictions** - Forbidden pairs, both ways (couples, siblings...); if a valid draw exists, it is found
+✅ **Gift details** - Exchange date and budget (minimum, optional maximum) in every email
+✅ **Spanish or English** - The window and the emails, Spanish by default
+✅ **Test before sending** - A test draw that sends nothing, an email preview, and a test email to everyone or to the people you pick
+✅ **History** - Every real draw kept for a year: who got their email, resend to one person or to all with the *same* draw
+✅ **Explicit sending** - The command line simulates by default; only `--send` opens a connection
+✅ **Private by design** - Nothing that reveals who gives to whom reaches the log, the console or a list
+✅ **One-click executable** - Build scripts and an automatic GitHub Release with the `.exe`
 
 ---
 
-## 📁 Project Structure
+## 📥 Download and run (Windows)
 
-```
-Pinvisiblefriend/
-├── src/invisible_friend/        # Main package (src-layout)
-│   ├── __init__.py              # __version__ (read from metadata)
-│   ├── __main__.py              # CLI: InvisibleFriendApp + argparse
-│   ├── config.py                # Configuration management (YAML + .env)
-│   ├── models.py                # Dataclasses (Person, Assignment, ConfigData)
-│   ├── exceptions.py            # Custom exceptions
-│   ├── validators.py            # Pair validation
-│   ├── services/
-│   │   ├── secret_santa.py      # Assignment generation logic
-│   │   └── email_service.py     # Email sending service
-│   ├── utils/
-│   │   ├── logger.py            # Centralized logging
-│   │   └── file_handler.py      # JSON file I/O
-│   └── templates/
-│       └── email_template.py    # Email templates
-├── config/
-│   ├── settings.example.yaml    # Template of participants and restrictions
-│   └── settings.yaml            # PRIVATE: your real participants
-├── tests/                       # pytest suite (conftest + 8 modules)
-├── scripts/
-│   └── demo.py                  # Demo script
-├── .env                         # PRIVATE: Gmail credentials
-├── .env.example                 # Environment variables template
-├── main.py                      # Root-level launcher
-├── pyproject.toml               # Project configuration and dependencies
-├── CHANGELOG.md                 # Change history (Keep a Changelog)
-├── LICENSE                      # MIT license
-├── NOTICE.md                    # Third-party attributions
-└── README.md
-```
-
-> The `output/` and `logs/` directories are created automatically on the first
-> run and are not versioned: they contain participants' personal data.
+1. Download the latest release from GitHub → **Releases**:
+   - `InvisibleFriend-vX.Y.Z.exe` — a single executable: download and run.
+   - `InvisibleFriend-vX.Y.Z-onedir.zip` — a folder; starts faster (unzip and run the `.exe` inside).
+2. The first start opens a **guided tour** of every section. Skip it whenever you like; Settings
+   replays it.
 
 ---
 
-## 🚀 Quick Install
-
-Requires **Python 3.11 or higher**.
+## 🪟 The window
 
 ```bash
-# 1. Create and activate a virtual environment
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\Activate.ps1
-
-# 2. Install the project (editable) and the dev tools
-pip install -e ".[dev]"
-
-# 3. Configure credentials (PRIVATE)
-cp .env.example .env
-# Edit .env with your Gmail credentials
-
-# 4. Configure people and restrictions (PRIVATE)
-cp config/settings.example.yaml config/settings.yaml
-# Edit config/settings.yaml with YOUR people and restrictions
-
-# 5. Verify everything loads
-python scripts/demo.py
+python gui.py                    # from the project root
+python -m invisible_friend.gui   # as a module
+invisible-friend-gui             # script installed by pip (no console window on Windows)
 ```
 
-> The project uses **src-layout**, so it must be installed (`pip install -e .`)
-> for `import invisible_friend` to work. The tests don't need it:
-> `pythonpath` is configured in `pyproject.toml`.
+| Section | What it is for |
+|---------|----------------|
+| **Events** | Separate Secret Santas (Christmas, Epiphany...): create one empty or as a copy of another, open, rename, delete (with its history) |
+| **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows. Shows how the last test email to each one went |
+| **Restrictions** | Pairs who must not draw each other (both ways) |
+| **Gift** | Exchange day and month, minimum and optional maximum budget, with a preview of the email lines |
+| **Sender** | The Gmail account and its app password; *Check account* signs in without sending anything |
+| **Draw** | Five steps, each saying what it still needs: participants, sender, test draw (sends nothing; result behind a warning, email preview), test email (to everyone or to the people you tick) and the real send |
+| **History** | Draws really sent: each person's delivery status, resend to one person or to everyone with the **same** Secret Santa, result behind a warning. Records older than a year delete themselves |
+| **Settings** | Language, the folders where your data lives, and the tour again |
 
-### 🔑 Environment variables (`.env`)
+The chooser at the top of the menu says which event is open: Participants, Restrictions, Gift,
+Draw and History always work on that one, while the sender and the language are shared. Every
+change is saved at once. A real send always makes a **new** draw (the test draw may have been
+seen) and asks for confirmation first, naming the event. If a draw was already sent for this
+exchange it warns you: a second one would give everybody a different person.
+
+The draw is saved in the history before the first email goes out. If the delivery is cut short
+(the connection drops, the computer turns off), **do not send again**: open History, see who is
+missing and resend them the same draw.
+
+---
+
+## 📂 Where your data lives
+
+Settings, credentials, draws and logs live in the standard per-user folders, never next to the
+program:
+
+| OS | Settings and sender (`settings.yaml`, `.env`) | Draws, history and logs |
+|----|-----------------------------------------------|-------------------------|
+| Windows | `%APPDATA%\InvisibleFriend` | `%LOCALAPPDATA%\InvisibleFriend` |
+| macOS | `~/Library/Application Support/InvisibleFriend` | same; logs in `~/Library/Logs/InvisibleFriend` |
+| Linux | `~/.config/invisible-friend` | `~/.local/share/invisible-friend`, logs in `~/.local/state/invisible-friend` |
+
+- Each event keeps its own history: one file per real send, named down to the second
+  (`history/navidad/2026-12-20_18-42-07.json`), deleted once it is more than a year old (checked
+  on every start). Its last draw is saved as `draws/navidad.json`.
+- `INVISIBLE_FRIEND_HOME=<folder>` puts everything in one folder instead (a portable install; the
+  tests use it).
+- **Coming from an older version?** The first run from the project folder copies your
+  `config/settings.yaml` and `.env` there. They are copied, never moved, and an existing file is
+  never overwritten.
+
+---
+
+## 🚀 Install from source
+
+Requires **Python 3.11 or higher** with Tkinter (on Linux: `sudo apt install python3-tk`).
+
+```bash
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"        # the app and the dev tools
+python gui.py                  # set everything up from the window
+```
+
+> The project uses **src-layout**, so it must be installed (`pip install -e .`) for
+> `import invisible_friend` to work. The tests don't need it: `pythonpath` is set in `pyproject.toml`.
+
+### 🔑 The sender (`.env`)
+
+The Sender section writes it for you. By hand it holds:
 
 | Variable | Description |
 |----------|-------------|
 | `MAILSENDER` | Gmail account the emails are sent from |
 | `PASSWORD` | **App password** for that account, not the regular password |
 
-They are generated at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)
-(requires two-step verification enabled).
+App passwords are created at
+[myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) (two-step
+verification required). On macOS and Linux the file is readable by its owner only.
 
-### ⚙️ Configuration (`config/settings.yaml`)
+### ⚙️ The settings (`settings.yaml`)
+
+The window writes it; `config/settings.example.yaml` documents every key:
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `app.max_attempts` | Maximum attempts to find a valid cycle | `100` |
+| `app.language` | Language of the window and the emails: `es` or `en` | `es` |
+| `app.max_attempts` | Shuffles to try before searching for a valid cycle step by step | `100` |
 | `email.smtp_server` | SMTP server | `smtp.gmail.com` |
 | `email.smtp_port` | SMTP port (SSL) | `465` |
-| `participants` | List of `{name, email}` participants | — |
-| `restrictions` | Pairs `[A, B]` that must not touch | `[]` |
-| `gift.exchange_day` | Day the gifts are exchanged | `24` |
-| `gift.exchange_month` | Month of the exchange, as a number | `12` |
-| `gift.min_budget` | Minimum budget per gift, in whole euros | `30` |
-| `gift.max_budget` | Optional maximum budget, in whole euros | empty (no maximum) |
+| `app.active_event` | The event drawn when the command line gets no `--event` | the first event |
+| `events` | The events, each with the keys below | one event |
+| `events[].name` / `id` | Unique name; `id` (optional, made from the name) names its history folder | — |
+| `events[].participants` | List of `{name, email}`; `active: false` leaves someone out of this draw | — |
+| `events[].restrictions` | Pairs `[A, B]` that must not touch | `[]` |
+| `events[].gift.exchange_day` | Day the gifts are exchanged | `24` |
+| `events[].gift.exchange_month` | Month of the exchange, as a number | `12` |
+| `events[].gift.min_budget` | Minimum budget per gift, in whole euros | `30` |
+| `events[].gift.max_budget` | Optional maximum budget, in whole euros | empty (no maximum) |
 
-Restrictions are **bidirectional**: `["Alice", "Bob"]` prevents both Alice
-giving to Bob and the other way around.
-
-The `gift` section fills the reminder lines of every email. Leave a value empty, or delete its
-line, to keep the default. With only a minimum the email states the minimum; with `max_budget` it
-gives the range, and a maximum equal to the minimum reads as a single amount. An impossible date, a
-maximum below the minimum or an unknown key in `gift` stops the run before anything is sent.
-
-### 🔐 Privacy Structure
-
-```
-Git Repository
-├── .env.example                ✅ Include in Git (template)
-├── .env                        ❌ DO NOT include (private, in .gitignore)
-├── config/
-│   ├── settings.example.yaml   ✅ Include in Git (template)
-│   └── settings.yaml           ❌ DO NOT include (private, in .gitignore)
-├── output/                     ❌ DO NOT include (real assignments)
-├── logs/                       ❌ DO NOT include (emails in the logs)
-├── .gitignore
-└── ...
-```
-
-**Private files (NOT versioned):**
-- `.env` - Contains your Gmail credentials
-- `config/settings.yaml` - Contains real names and emails
-- `output/` - The generated assignments (they spoil the draw)
-- `logs/` - The logs record the participants' emails
-
-**Public templates (versioned):**
-- `.env.example` - Structure without real values
-- `config/settings.example.yaml` - Structure without sensitive data
-
-### ⚠️ Data Validation
-
-- **Name**: Required, non-empty string
-- **Email**: Required, must be a valid email (e.g. person@example.com)
-- **Restrictions**: Pairs of names that CANNOT be Secret Santas (mutual)
+Restrictions are **bidirectional**: `["Alice", "Bob"]` prevents both Alice giving to Bob and the
+other way around. In `gift`, an empty value keeps the default; an impossible date, a maximum below
+the minimum or an unknown key stops the run before anything is sent. A file from before events
+(top-level `participants`, `restrictions` and `gift`) still works: it is read as one event.
 
 ---
 
-## 💻 Usage
+## 💻 Command line
 
-### Basic run (safe mode: simulates the emails)
 ```bash
-python main.py
-```
-
-Generates the assignments, prints them to the console, saves them to
-`output/assignments.json` and **simulates** sending without opening any connection.
-
-### With real email sending
-```bash
-python main.py --send
-```
-
-### If you take part yourself
-```bash
-python main.py --send --hide-draw
-```
-
-The console shows the progress and the delivery summary, but not who was drawn for whom.
-`output/assignments.json` still records the full draw — it is the backup if an email fails — so
-leave it unopened, or ask someone who is not taking part to look it up.
-
-### Available options
-```bash
-python main.py --help
+python main.py                    # draw → print → save JSON → SIMULATE the emails
+python main.py --send             # really send
+python main.py --send --hide-draw # send without printing who got whom
+python main.py --event Reyes      # another event than the one last opened
+python main.py --debug            # also record the draw itself in the log file
 ```
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--send` | Actually sends the emails | disabled (simulates) |
+| `--send` | Actually sends the emails (and archives the draw in the history) | disabled (simulates) |
 | `--debug` | Also records the draw itself in the log file | disabled |
-| `--hide-draw` | Does not print who was drawn for whom (the JSON still records it). Cannot be combined with `--debug` | disabled |
-| `--config PATH` | Path to the participants YAML | `config/settings.yaml` |
-| `--output PATH` | Where to save the assignments JSON | `output/assignments.json` |
+| `--hide-draw` | Does not print who was drawn for whom. Cannot be combined with `--debug` | disabled |
+| `--config PATH` | Path to the settings YAML | the app folder's `settings.yaml` |
+| `--event NAME` | The event to draw, by name or id (case-insensitive) | the one last opened in the window |
+| `--output PATH` | Where to save the assignments JSON | `draws/<event>.json` in the app data folder |
 | `--version` | Show the version | — |
 
-### What ends up in the log
+Only the people taking part in the event are drawn and emailed. The emails go out in the
+language set in `app.language`; the command line's own messages are English. Equivalent entry points: `python -m invisible_friend` and the `invisible-friend` script.
 
-`logs/invisible_friend.log` outlives the run, so by default it records **that** a message went out
-and nothing more:
+### 🤫 What never gives the draw away
 
-```
-INFO - Email simulated to Alice
-INFO - Delivery finished: 4 successful, 0 failed
-```
-
-The draw itself is only written when you ask for it, so a log left lying around does not spoil the
-game:
-
-```bash
-python main.py --debug     # adds: DEBUG - Assignment: Alice -> Bob
-```
-
-By default the console output and `output/assignments.json` show the full draw — that is what you
-run the app to see. The log file is the one that persists silently, so that is the one that stays
-quiet. When the organiser is a participant too, `--hide-draw` takes the draw off the console as well.
-
-> `--send` is also the only thing that reads `MAILSENDER` / `PASSWORD`. A simulated run works on a
-> fresh clone with no `.env` at all.
-
-### Equivalent ways to run it
-```bash
-python main.py --send             # root-level launcher
-python -m invisible_friend --send # as a module
-invisible-friend --send           # console script (after pip install)
-```
-
-### Programmatic usage
-```python
-from pathlib import Path
-from invisible_friend.__main__ import InvisibleFriendApp
-
-app = InvisibleFriendApp(Path("config/settings.yaml"))
-assignments = app.generate_assignments()
-app.show_assignments(assignments)
-app.save_assignments(assignments)
-app.send_emails(assignments, simulate=True)
-```
+- The log (`invisible_friend.log`) records **that** each email went out (`Email sent to Alice`),
+  never to whom it pointed. Only `--debug` writes the draw itself.
+- Emails go out — and are logged and listed — in the participants' order, never in draw order.
+  In draw order each person's receiver would simply be the next name.
+- The window shows a result only behind a warning and a second click.
 
 ---
 
-## 🧪 Unit Tests
+## 🛠️ Build the executable
+
+Install the build tools once, then run the script for your shell. It runs the lint and the tests
+first, exactly like the release, and builds nothing if they fail:
 
 ```bash
-# Run all tests
-pytest
+pip install -e ".[dev,build]"
+```
+```powershell
+.\build-local.ps1                # PowerShell
+```
+```bat
+build-local.bat                  :: cmd.exe
+```
+```bash
+./build-local.sh                 # Linux / macOS / Git Bash
+```
 
-# With coverage report
+| Option | What it does |
+|--------|--------------|
+| *(none)* | Checks, then builds `dist\InvisibleFriend.exe` **and** `dist\InvisibleFriend-vX.Y.Z-onedir.zip` |
+| `-OneFileOnly` / `--one-file` | Only the `.exe`, about half the time |
+| `-SkipChecks` / `--skip-checks` | No lint or tests (quick iterations) |
+
+> On Linux and macOS PyInstaller builds a **native binary for that platform**, not a Windows
+> `.exe`: there is no cross-compilation. The published `.exe` always comes from a Windows runner.
+
+The icon is `assets/icon.ico`, drawn by `scripts/make_icon.py` (run it again to change it).
+
+### 📦 Releases
+
+`.github/workflows/release.yml` runs on every push to `master`. When that push **changed the
+version** in `pyproject.toml` (and its tag does not exist yet), it runs the lint and the tests on
+Windows, builds the `.exe` and the `.zip` with PyInstaller, creates the `vX.Y.Z` tag and publishes
+the GitHub Release. If the version did not change, it finishes green without publishing anything.
+It can also be started by hand from the Actions tab.
+
+---
+
+## 🧪 Tests
+
+```bash
+pytest                                                # whole suite
 pytest --cov=invisible_friend --cov-report=term-missing
-
-# Specific tests
-pytest tests/test_validators.py -v
+ruff check . ; ruff format --check . ; mypy src       # lint, formatting, types
 ```
 
-No test opens a socket or reads your `.env` or your `config/settings.yaml`: SMTP
-is patched and the data is fake.
-
-### Linting and types
-```bash
-ruff check .        # lint
-ruff format .       # formatting
-mypy src            # type checking
-```
+No test opens a socket, reads your `.env` or touches your app folders: SMTP is patched,
+`INVISIBLE_FRIEND_HOME` points every test at a temporary folder, and the data is fake. The window's
+tests need a display; without one (e.g. in CI) they are skipped.
 
 ---
 
-## 🏗️ Component Architecture
+## 🏗️ Architecture
 
 | Module | Responsibility |
 |--------|----------------|
-| **Config** | Load YAML, environment variables, validate configuration |
-| **PairValidator** | Validate allowed/forbidden pairs bidirectionally |
-| **SecretSantaService** | Generate valid assignment cycles |
-| **EmailService** | Create and send emails via SMTP |
-| **EmailTemplate** | Email body in plain text and HTML |
-| **FileHandler** | Save/load data as JSON |
-| **logger** | `get_logger()` per module + `configure_logging()` (console + rotating file) |
-| **InvisibleFriendApp** | Orchestrates the full flow from the CLI |
+| **paths** | The per-OS app folders and the one-off copy of a project's old files |
+| **Config** | Load and validate `settings.yaml` (its events) and the `.env`; `save_settings()` / `write_credentials()` |
+| **PairValidator** | Allowed / forbidden pairs, both ways |
+| **SecretSantaService** | A valid single cycle, returned in the participants' order |
+| **EmailService** | One SMTP session per batch: assignments, test emails, account check |
+| **EmailTemplate** | The email body, built from the language catalogues in `locales/` |
+| **i18n** | Spanish and English texts for the window and the emails |
+| **DrawHistory** | One dated record per real send and event, per-person delivery, pruned after a year |
+| **InvisibleFriendApp** | The command line's flow; `deliver()` sends and archives for both front ends |
+| **gui** | `controller` (all the logic, no Tk) + `app`, `dialogs`, `tour`, `widgets`, `theme` |
 
----
-
-## 📊 Logging
-
-Logs available at:
-- **Console**: INFO level and above
-- **File**: `logs/invisible_friend.log`
-
----
-
-## 🛡️ Error Handling
-
-Specific exceptions for each case:
-
-```python
-from invisible_friend.exceptions import (
-    ConfigError,  # Configuration errors
-    ValidationError,  # Validation errors
-    AssignmentError,  # Assignment errors
-    EmailError,  # Email sending errors
-)
-```
-
-They all inherit from `InvisibleFriendError`, so you can catch them all at once.
-
----
-
-## ✨ Advanced Features
-
-- ✅ Guaranteed cycle (each person gives once and receives once)
-- ✅ Bidirectional restriction validation
-- ✅ Automatic retries to generate valid assignments
-- ✅ Customizable email templates
-- ✅ Risk-free send simulation (default behavior)
-- ✅ Full type hints (checked with mypy)
-- ✅ Unit test coverage
-- ✅ Centralized configuration management
+All failures derive from `InvisibleFriendError` (`ConfigError`, `ValidationError`,
+`AssignmentError`, `EmailError` and their subclasses), so they can be caught at once.
 
 ---
 
 ## 📝 License
 
-This project is licensed under the **MIT** license - see the [LICENSE](LICENSE) file for details.
-
-### Attributions
-
-This project uses the following libraries under the MIT license:
-
-- **PyYAML** - YAML parser: https://pyyaml.org/
-- **python-dotenv** - Environment variable loading: https://github.com/theskumar/python-dotenv
-
-For more information about attributions, see [NOTICE.md](NOTICE.md)
-
----
+MIT — see [LICENSE](LICENSE). Third-party attributions (PyYAML, python-dotenv) in
+[NOTICE.md](NOTICE.md).

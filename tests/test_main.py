@@ -7,15 +7,21 @@ must never touch the network.
 import json
 import logging
 import os
+import smtplib
 import subprocess
 import sys
+from collections.abc import Callable
 from email import message_from_string, policy
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+import invisible_friend
 from invisible_friend.__main__ import InvisibleFriendApp, main, parse_args
+from invisible_friend.exceptions import InvisibleFriendError, LoginRejectedError
+from invisible_friend.history import DrawHistory
+from invisible_friend.paths import app_paths
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 
 MINIMAL_YAML = """
@@ -113,8 +119,12 @@ def test_send_flag_enables_delivery(environment: Path, monkeypatch: pytest.Monke
         assignments: dict[str, str],
         emails: dict[str, str],
         simulate: bool = False,
+        progress: object = None,
+        on_delivery: object = None,
+        on_session: Callable[[], None] = lambda: None,
     ) -> tuple[int, int]:
         calls.append(simulate)
+        on_session()
         return (3, 0)
 
     monkeypatch.setattr(
@@ -135,8 +145,9 @@ def test_parse_args_defaults_to_not_sending() -> None:
     assert args.send is False
     assert args.debug is False
     assert args.hide_draw is False
-    assert args.config == Path("config/settings.yaml")
-    assert args.output == Path("output/assignments.json")
+    assert args.config == app_paths().settings_file
+    assert args.output is None, "resolved per event once the event is known"
+    assert args.event is None
 
 
 def test_debug_flag_turns_on_debug_logging(
@@ -245,6 +256,12 @@ def test_running_as_a_module_still_logs_the_flow(tmp_path: Path) -> None:
     config = tmp_path / "settings.yaml"
     config.write_text(MINIMAL_YAML, encoding="utf-8")
     environment = {k: v for k, v in os.environ.items() if k not in ("MAILSENDER", "PASSWORD")}
+    # The child must run the code under test: an editable install made from another
+    # checkout (a git worktree, say) would otherwise hand it that checkout's package.
+    source = str(Path(invisible_friend.__file__).resolve().parents[1])
+    environment["PYTHONPATH"] = os.pathsep.join(
+        path for path in (source, environment.get("PYTHONPATH")) if path
+    )
 
     result = subprocess.run(  # noqa: S603 - fixed argv: this interpreter and tmp_path paths
         [
@@ -264,7 +281,7 @@ def test_running_as_a_module_still_logs_the_flow(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    log = (tmp_path / "logs" / "invisible_friend.log").read_text(encoding="utf-8")
+    log = (app_paths().log_dir / "invisible_friend.log").read_text(encoding="utf-8")
     assert "STARTING FULL SECRET SANTA FLOW" in log
     assert "Initializing Invisible Friend application" in log
 
@@ -321,3 +338,204 @@ def test_saves_the_assignments_to_the_output(
     app.run(output_path=destination)
 
     assert destination.exists()
+
+
+def test_the_first_run_copies_the_project_files_into_the_app_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run from a checkout with config/settings.yaml: it is adopted, and used."""
+    project = tmp_path / "project"
+    (project / "config").mkdir(parents=True)
+    (project / "config" / "settings.yaml").write_text(MINIMAL_YAML, encoding="utf-8")
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("MAILSENDER", raising=False)
+    monkeypatch.delenv("PASSWORD", raising=False)
+
+    code = main([])
+
+    assert code == 0
+    assert app_paths().settings_file.read_text(encoding="utf-8") == MINIMAL_YAML
+    assert (project / "config" / "settings.yaml").exists(), "copied, not moved"
+
+
+def test_a_real_send_is_archived_in_the_history(environment: Path) -> None:
+    """Every draw that went out leaves a dated record in the app data folder."""
+    with patch("smtplib.SMTP_SSL"):
+        code = main(
+            ["--send", "--config", str(environment), "--output", str(environment.parent / "o.json")]
+        )
+
+    assert code == 0
+    records = DrawHistory(app_paths().event_history_dir("navidad")).records()
+    assert len(records) == 1
+    assert (records[0].sent, records[0].failed) == (3, 0)
+    assert sorted(records[0].assignments) == ["Alice", "Bob", "Charlie"]
+
+
+def test_a_simulated_run_leaves_no_history(environment: Path) -> None:
+    """A simulation reached nobody, so it is not part of the history."""
+    main(["--config", str(environment), "--output", str(environment.parent / "o.json")])
+
+    assert DrawHistory(app_paths().event_history_dir("navidad")).records() == []
+
+
+def test_draws_older_than_a_year_are_pruned_on_start(environment: Path) -> None:
+    """Each run forgets the draws made more than a year ago."""
+    history_dir = app_paths().history_dir
+    history_dir.mkdir(parents=True)
+    old = history_dir / "2001-12-20_18-00-00.json"
+    old.write_text('{"assignments": {}}', encoding="utf-8")
+
+    main(["--config", str(environment), "--output", str(environment.parent / "o.json")])
+
+    assert not old.exists()
+
+
+def test_the_email_language_follows_the_settings(environment: Path) -> None:
+    """app.language: en sends the English email, from the command line too."""
+    environment.write_text("app:\n  language: en\n" + MINIMAL_YAML, encoding="utf-8")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        main(
+            ["--send", "--config", str(environment), "--output", str(environment.parent / "o.json")]
+        )
+
+    raw = mock_smtp.return_value.__enter__.return_value.sendmail.call_args_list[0].args[2]
+    message = message_from_string(raw, policy=policy.default)
+    assert "Secret Santa" in str(message["Subject"])
+    assert message.get_content().startswith("Hi ")
+
+
+def test_the_delivery_log_does_not_follow_the_draw(
+    environment: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The "Email sent to" lines come in the settings' order, whatever the draw was."""
+    with caplog.at_level(logging.INFO, logger=PACKAGE_LOGGER), patch("smtplib.SMTP_SSL"):
+        main(
+            [
+                "--send",
+                "--hide-draw",
+                "--config",
+                str(environment),
+                "--output",
+                str(environment.parent / "o.json"),
+            ]
+        )
+
+    sent = [
+        r.getMessage().removeprefix("Email sent to ")
+        for r in caplog.records
+        if r.getMessage().startswith("Email sent to ")
+    ]
+    assert sent == ["Alice", "Bob", "Charlie"]
+
+
+EVENTS_YAML = """
+events:
+  - name: Navidad
+    participants:
+      - {name: Alice, email: alice@example.com}
+      - {name: Bob, email: bob@example.com, active: false}
+      - {name: Charlie, email: charlie@example.com}
+      - {name: Diana, email: diana@example.com}
+  - name: Reyes
+    gift: {exchange_day: 6, exchange_month: 1}
+    participants:
+      - {name: Eve, email: eve@example.com}
+      - {name: Frank, email: frank@example.com}
+"""
+
+
+def test_the_event_flag_picks_the_event_and_keeps_its_history_apart(environment: Path) -> None:
+    """`--event reyes` emails Reyes' people and archives under Reyes only."""
+    environment.write_text(EVENTS_YAML, encoding="utf-8")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        code = main(["--send", "--event", "reyes", "--config", str(environment)])
+
+    assert code == 0
+    recipients = [
+        c.args[1] for c in mock_smtp.return_value.__enter__.return_value.sendmail.call_args_list
+    ]
+    assert sorted(recipients) == ["eve@example.com", "frank@example.com"]
+    assert len(DrawHistory(app_paths().event_history_dir("reyes")).records()) == 1
+    assert DrawHistory(app_paths().event_history_dir("navidad")).records() == []
+    assert app_paths().draw_file("reyes").is_file()
+
+
+def test_someone_not_taking_part_gets_no_email(environment: Path) -> None:
+    """Bob sits this one out: three emails, none to him, and he is not in the draw."""
+    environment.write_text(EVENTS_YAML, encoding="utf-8")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        main(["--send", "--event", "Navidad", "--config", str(environment)])
+
+    recipients = [
+        c.args[1] for c in mock_smtp.return_value.__enter__.return_value.sendmail.call_args_list
+    ]
+    assert "bob@example.com" not in recipients
+    assert len(recipients) == 3
+    draw = DrawHistory(app_paths().event_history_dir("navidad")).records()[0].assignments
+    assert "Bob" not in draw and "Bob" not in draw.values()
+
+
+def test_an_unknown_event_fails_without_sending(environment: Path) -> None:
+    """A typo in --event is a controlled error, and nobody is emailed."""
+    environment.write_text(EVENTS_YAML, encoding="utf-8")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        code = main(["--send", "--event", "pascua", "--config", str(environment)])
+
+    assert code == 1
+    mock_smtp.assert_not_called()
+
+
+def _run_until_the_second_email(environment: Path) -> InvisibleFriendApp:
+    """A real delivery killed while the second email is going out."""
+    app = InvisibleFriendApp(environment)
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        connection = mock_smtp.return_value.__enter__.return_value
+        connection.sendmail.side_effect = [None, KeyboardInterrupt()]
+        with pytest.raises(KeyboardInterrupt):
+            app.run(send=True)
+    return app
+
+
+def test_a_delivery_cut_short_keeps_its_draw_and_who_got_it(environment: Path) -> None:
+    """The person who already has an email must not end up with a second, different draw."""
+    app = _run_until_the_second_email(environment)
+
+    records = app.history.records()
+    assert len(records) == 1
+    names = list(records[0].assignments)
+    assert records[0].sent == 1
+    assert records[0].deliveries[names[0]].delivered
+    assert records[0].undelivered() == sorted(names[1:])
+
+
+def test_a_rejected_login_leaves_no_history(environment: Path) -> None:
+    """Nobody was written to, so there is no draw to remember: sending again is safe."""
+    app = InvisibleFriendApp(environment)
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        connection = mock_smtp.return_value.__enter__.return_value
+        connection.login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
+        with pytest.raises(LoginRejectedError):
+            app.run(send=True)
+
+    assert app.history.records() == []
+
+
+def test_a_history_that_stops_writing_does_not_stop_the_emails(environment: Path) -> None:
+    """Once the draw is on disk, everybody still gets their email."""
+    app = InvisibleFriendApp(environment)
+
+    with (
+        patch("smtplib.SMTP_SSL") as mock_smtp,
+        patch.object(app.history, "update_deliveries", side_effect=InvisibleFriendError("full")),
+    ):
+        app.run(send=True)
+
+    connection = mock_smtp.return_value.__enter__.return_value
+    assert connection.sendmail.call_count == len(app.config.players)
+    assert len(app.history.records()) == 1

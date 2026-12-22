@@ -6,13 +6,14 @@
 ## Step 1 — Classify the `usecase`
 - **assignment** — the Secret Santa algorithm, restriction rules, cycle validation, the domain
   entities. Files: `services/secret_santa.py`, `validators.py`, `models.py`.
-- **email** — composing and sending the assignment emails, message copy. Files:
-  `services/email_service.py`, `templates/email_template.py`.
-- **config** — participants and forbidden pairs (YAML), secrets (`.env`), config parsing and its
-  errors. Files: `config.py`, `config/settings.yaml` (+ its `.example`), `.env.example`.
-- **general** — cross-cutting: entry point (`main.py`), `utils/` (logger, file_handler), packaging
-  (`pyproject.toml`), CI (`.github/workflows/`), docs (`README.md`, `CLAUDE.md`, `CHANGELOG.md`),
-  tooling, versioning, project layout.
+- **email** — composing and sending the assignment and test emails, message copy, the history of
+  sends and resends. Files: `services/email_service.py`, `templates/email_template.py`,
+  `locales/*.json`, `history.py`.
+- **config** — the events with their participants (and who takes part) and forbidden pairs (YAML),
+  secrets (`.env`), the app folders, config parsing and saving. Files: `config.py`, `paths.py`, `config/settings.example.yaml`, `.env.example`.
+- **general** — cross-cutting: entry points (`main.py`, `gui.py`), the window (`gui/`), `utils/`,
+  `i18n.py`, packaging and the executable build (`pyproject.toml`, `build-local.*`), CI and
+  releases (`.github/workflows/`), docs (`README.md`, `CLAUDE.md`, `CHANGELOG.md`), versioning.
 If it spans several, pick the **main domain** of the change; if purely cross-cutting, `general`.
 
 ## Step 2 — Locate the layer (use `project-architecture.md` + `project-tree.md`)
@@ -38,8 +39,11 @@ don't restate its steps here.
   path too.
 - **Randomness**: `generate_assignments()` shuffles. Any step touching it must be pinned by
   *invariant* tests or a seeded `random`, never by one hard-coded expected mapping.
-- **Personal data**: real participant names/emails live only in the gitignored `config/settings.yaml`,
-  `output/` and `logs/`. Plans, tests, fixtures and docs use **fake names** (Alice/Bob/…).
+- **Personal data**: real participant names/emails live only in the app folders (and a checkout's
+  gitignored legacy `config/settings.yaml`, `output/`, `logs/`). Plans, tests, fixtures and docs use
+  **fake names** (Alice/Bob/…).
+- **Draw secrecy**: no step may list, log or send givers in draw order (each giver's receiver is the
+  next one); a result shown in the window goes behind a warning.
 - Code-style additions live in `@.claude/skills/implementer/references/execution-rules.md` (type
   hints, `logging` not `print` for new code, config read through the `Config` object).
 

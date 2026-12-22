@@ -10,17 +10,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`--hide-draw` flag**, for an organiser who also takes part: the console shows the progress and
   the delivery summary but no assignment, so `python main.py --send --hide-draw` delivers the emails
-  without the organiser learning who got whom. `output/assignments.json` still records the full draw
-  as the backup for a failed email. Mutually exclusive with `--debug`, which echoes the draw to the
+  without the organiser learning who got whom. The assignments JSON (see `--output`) still records
+  the full draw as the backup for a failed email. Mutually exclusive with `--debug`, which echoes the draw to the
   console.
 - **`gift` section in `settings.yaml`**: `exchange_day`, `exchange_month`, `min_budget` and an
   optional `max_budget`, in whole euros. It is validated at load time into a `GiftDetails`: an
   impossible date, a maximum below the minimum or an unknown key (a typo would silently drop it)
   raises `ConfigError`. Left out, it defaults to 24 December and a 30 € minimum.
+- **A Christmas-themed window** (`gui.py`, `python -m invisible_friend.gui`, the
+  `invisible-friend-gui` script) on Tkinter + ttk, with no new dependency: participants and
+  restrictions edited in separate windows, gift details with a preview, the sender account (with a
+  sign-in check that sends nothing), a test draw that sends nothing, an email preview, a **test
+  email** to everyone or only to the people you tick, the real send behind a confirmation, and a **guided tour** (Continue / Skip)
+  on the first start, replayable from Settings. Every change is saved at once.
+- **History**: every real send (window or `--send`) is archived as
+  `history/<event>/YYYY-MM-DD_HH-MM-SS.json` with each person's delivery status, and records older than a
+  year are deleted on start. From the window, a draw's people can get their email **again with
+  the same assignment** — one person or everyone, behind a warning — at their current address; the
+  result is shown only behind a warning.
+- **Events**: several Secret Santas in one settings file (an `events:` list), for example one for
+  Christmas and another for Epiphany, each with its own participants, restrictions, gift details,
+  history (`history/<event id>/`) and last draw (`draws/<event id>.json`); the sender, the
+  language and the SMTP settings are shared. The window has an **Events** section (create one
+  empty or as a copy of another, open, rename, delete together with its history) and an event
+  chooser at the top of the menu; the command line draws the event last opened in the window, or
+  the one named with the new **`--event NAME`** flag (name or id, case-insensitive). A
+  `settings.yaml` without `events` (the format until now) still loads, as a single event.
+- **Who takes part**: `active: false` on a participant — the *Takes part* box in the window —
+  leaves them out of that event's draw, its emails and its test email, keeping their address and
+  their restrictions for the next time.
+- **The Draw section in steps**: participants, sender, test draw, test email and the real send,
+  each marked as done, pending or missing something, with its buttons beside it. Sending again when
+  this exchange's draw already went out needs a second, explicit confirmation, because it would give
+  everybody a different person.
+- **Outcome of the test emails**: Participants shows whether the last test email to each address was
+  accepted (kept for 90 days in `window.json`, by address, and only for the addresses in use).
+- The window's banner names the open event and counts the days to the exchange, empty lists say what
+  to do next, and the window grows with the display's scaling (125 %, 150 %...).
+- **Spanish and English**: `app.language` (`es` by default) picks the language of the window and of
+  the emails; all user-facing text lives in `locales/es.json` and `locales/en.json`.
+- **Per-user app folders** (`paths.py`): settings, `.env`, draws, history and logs live in
+  `%APPDATA%` / `%LOCALAPPDATA%\InvisibleFriend` on Windows, `~/Library/...` on macOS and the XDG
+  folders on Linux; `INVISIBLE_FRIEND_HOME` overrides them.
+- **Executable builds**: `build-local.ps1` / `.bat` / `.sh` run the lint and the tests, then build a
+  one-file `.exe` and a one-dir `.zip` with PyInstaller; `.github/workflows/release.yml` publishes
+  them as a GitHub Release whenever a push to `master` bumps the version. Icon drawn by
+  `scripts/make_icon.py`. New `build` extra with PyInstaller.
 
 ### Changed
+- **A valid draw is found whenever there is one.** After `max_attempts` shuffles, a systematic search
+  either finds it or proves that it does not exist (`ImpossibleDrawError`); before, a list with many
+  restrictions (four siblings and their partners) usually failed as impossible.
 - The participant email now says when the gift is exchanged and what it should cost: the minimum
   alone, the range when `max_budget` is set, or a single amount when both are equal.
+- **The settings, the `.env`, the assignments JSON (now one per event, `draws/<event>.json`) and
+  the log moved to the app folders.** The
+  first run from a project checkout copies its `config/settings.yaml` and `.env` there (never moving
+  or overwriting anything). `--config` / `--output` still accept any path; their defaults are now
+  the app folder's files, and the `.env` is no longer searched upwards from the current directory.
+- The email copy moved from `email_template.py` to the language catalogues; the Spanish email is
+  unchanged character for character.
+
+### Fixed
+- **A delivery that was cut short left no trace.** The draw is now archived before the first email and
+  each person's outcome as it happens, and a server that closes the session badly no longer turns a
+  finished delivery into an error. Before, the emails were out but the history was empty, and sending
+  again gave people a second, different Secret Santa.
+- **Connection problems are told apart and never hang.** The SMTP connection has a timeout; no network
+  (`ServerUnreachableError`) and a refused account (`LoginRejectedError`) have their own message in
+  the window. An app password pasted with non-breaking spaces is accepted.
+- JSON files (the draws, the history) are written atomically, like the settings.
+- **The order of the delivery log gave the draw away.** Givers were emailed — and logged as
+  `Email sent to X` — in cycle order, where each giver's receiver is simply the next name, so the
+  INFO log (and the console under `--hide-draw`) revealed the whole draw. The draw is now returned,
+  sent and logged in the participants' order.
 
 ## [1.1.0] - 2026-07-24
 

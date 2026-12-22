@@ -6,14 +6,30 @@ All the data is fictional: the real participants live only in
 
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 from invisible_friend.models import Person
+from invisible_friend.paths import HOME_ENV
 from invisible_friend.services.email_service import EmailService
 from invisible_friend.services.secret_santa import SecretSantaService
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 from invisible_friend.validators import PairValidator
+
+
+@pytest.fixture(autouse=True)
+def isolated_app_folders(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Point every app folder (config, data, logs) at a fresh temporary directory.
+
+    Autouse on purpose: no test may read or write the real AppData / ~/.config,
+    where the organiser's participants, credentials and past draws live.
+    """
+    home = tmp_path_factory.mktemp("app-home")
+    monkeypatch.setenv(HOME_ENV, str(home))
+    return home
 
 
 @pytest.fixture(autouse=True)

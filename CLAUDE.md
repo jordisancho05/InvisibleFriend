@@ -4,105 +4,150 @@ Guidance for Claude Code (and other agents) working in this repo. `.github/copil
 is kept in sync with this file.
 
 ## What this is
-CLI app in **Python**. Reads the participants and the forbidden pairs from a YAML file, generates a
-Secret Santa (Amigo Invisible) assignment as a single cycle, prints it, saves it to JSON and emails
-each participant their assigned person over Gmail SMTP. Packaged app under `src/invisible_friend/`.
+Secret Santa (Amigo Invisible) organiser in **Python**, with a Tkinter window and a CLI that share
+one settings file. It keeps one or more **events** (Christmas, Epiphany...), each with its own
+participants (who may sit a draw out), forbidden pairs, gift details and history; generates the
+assignment as a single cycle, emails each participant their assigned person over Gmail SMTP, and
+archives every real send in the event's history, kept for a year. Packaged app under `src/invisible_friend/`; the window is
+`gui/`, the executable is built with PyInstaller.
 
 ## Always Remember
-- **Never commit secrets or personal data.** `MAILSENDER` / `PASSWORD` live in the root `.env` only;
-  the participants' real names and emails live in `config/settings.yaml`; `output/` and `logs/` hold
-  generated copies of both. All four are gitignored — keep them that way. Only the `*.example.*`
-  templates are versioned, and they use fake names.
-- **Sending email is opt-in.** The default run simulates (`simulate=True` / `send=False`); only
-  `--send` opens an SMTP connection — and only `--send` reads `MAILSENDER` / `PASSWORD`, so a dry run
-  works with no `.env` at all. Never flip a default to send.
-- **The draw never reaches the log at INFO.** `logs/` persists long after the run, so who was drawn
-  for whom is logged at **DEBUG only** (`--debug`). INFO may name the *recipient* of a message
-  (`Email sent to Alice`), never their *receiver*. Any new log line has to keep that split. Under
-  `--hide-draw` the console must not show the draw either, which is why that flag excludes `--debug`.
-- **Language split**: code is **English** — identifiers, docstrings, comments, log messages, console
-  output and the CLI. **Spanish is used ONLY for the copy the participants receive**: the email
-  subject and body in `templates/email_template.py`. Don't translate those literals, and don't
-  introduce Spanish anywhere else.
-- **Tests never touch the outside world**: no SMTP socket, no real `.env`, no real
-  `config/settings.yaml`. Patch `smtplib.SMTP_SSL`, use `tmp_path` and `monkeypatch`, fake names only.
-  The tests that assert the email copy keep their Spanish substrings.
+- **Never commit secrets or personal data.** The settings (`settings.yaml`: real names and emails),
+  the `.env` (`MAILSENDER` / `PASSWORD`), the draws and the logs live in the **per-user app
+  folders** (`paths.py`: `%APPDATA%` / `%LOCALAPPDATA%\InvisibleFriend`, `~/Library/...`, XDG on
+  Linux), outside the repo. A checkout's legacy `config/settings.yaml`, `.env`, `output/` and
+  `logs/` stay gitignored. Only the `*.example.*` templates are versioned, with fake names.
+- **Sending email is opt-in.** The CLI simulates by default (`simulate=True` / `send=False`); only
+  `--send` opens an SMTP connection and reads the credentials. The window sends only after a
+  confirmation dialog. Never flip a default to send.
+- **Nothing may reveal who gives to whom.** The draw is logged at **DEBUG only** (`--debug`); INFO
+  may name the *recipient* of a message (`Email sent to Alice`), never their *receiver*. Givers are
+  always processed, logged and listed in the **participants' order** (or alphabetically), never in
+  draw order — in cycle order each giver's receiver is just the next name, so an ordered list of
+  recipients is the whole draw. `--hide-draw` keeps the draw off the console (so it excludes
+  `--debug`); the window shows a result only behind a warning and a second click.
+- **Language split**: code is **English** — identifiers, docstrings, comments, log messages, CLI
+  output, build scripts. **Every text a person reads in the window or in an email lives in
+  `src/invisible_friend/locales/<code>.json`** (`es`, the default, and `en`), read through `i18n`.
+  Don't put Spanish or user-facing copy in code; both catalogues must keep the same keys and
+  placeholders (tested).
+- **Tests never touch the outside world**: no SMTP socket, no real `.env` or settings, no real app
+  folders. The autouse fixture points `INVISIBLE_FRIEND_HOME` at a temporary folder; patch
+  `smtplib.SMTP_SSL`; fake names only. Tk tests skip themselves where Tk cannot start.
 - **Don't commit or push** unless explicitly asked.
 
 ## Stack
-- **Python ≥3.11** (developed on 3.14)
-- `PyYAML` ≥6.0 — parse `config/settings.yaml`
-- `python-dotenv` ≥1.0 — load the root `.env`
+- **Python ≥3.11** (developed on 3.14) with **Tkinter** (stdlib; `python3-tk` on Linux)
+- `PyYAML` ≥6.0 — read and write `settings.yaml`
+- `python-dotenv` ≥1.0 — read the app folder's `.env`
 - stdlib `smtplib` + `ssl` — Gmail SMTP over SSL (port 465)
 - Dev: `pytest`, `pytest-cov`, `pytest-mock`, `ruff`, `mypy`, `types-PyYAML` (the `dev` extra).
+- Build: `pyinstaller` (the `build` extra), only for the executable.
 
 ## Run & Test
 ```powershell
 python -m venv .venv; .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"          # editable install + dev tools
+python gui.py                     # the window (also: python -m invisible_friend.gui, invisible-friend-gui)
 python main.py                    # generate → print → save JSON → SIMULATE the emails
-python main.py --send             # actually send
+python main.py --send             # actually send (and archive the draw)
 python main.py --debug            # also record the draw itself in the log file
 python main.py --send --hide-draw # send without printing who got whom (organiser who takes part)
-# equivalent: python -m invisible_friend | invisible-friend (console script)
-pytest                            # test suite (no network, no SMTP)
+python main.py --event Reyes      # another event than the one last opened (name or id)
+pytest                            # test suite (no network, no SMTP, no real app folders)
 ruff check . ; mypy src           # lint + types
+pip install -e ".[dev,build]"; .\build-local.ps1   # the executable (also .bat / .sh)
 ```
-Config lives in `.env` (secrets, root) and `config/settings.yaml` (participants + forbidden pairs);
-copy them from `.env.example` and `config/settings.example.yaml`. Full commands:
-`.claude/skills/references/common-commands.md`.
+Settings and secrets live in the app folders (the window writes them; `config/settings.example.yaml`
+and `.env.example` document them). Full commands: `.claude/skills/references/common-commands.md`.
 
 ## Architecture (`src/invisible_friend/`)
-- `config.py` — `Config`: loads the root `.env` via `find_dotenv(usecwd=True)`, parses the YAML into
-  `ConfigData`, exposes `participants` / `restrictions` / `max_attempts` / `smtp_*` / `gift` as
-  properties and `email_sender` / `email_password` from env. Anything missing or malformed →
-  `ConfigError` (a participant entry with no `name` included).
-- `models.py` — `Person` (validates name + mandatory well-formed email; hashed and compared **by name
-  only**), `Assignment` (`giver`/`receiver`, rejects self-assignment), `GiftDetails` (frozen:
-  exchange day/month, `min_budget` and optional `max_budget` in whole euros; rejects an impossible
-  date and a maximum below the minimum), `ConfigData`.
-- `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError`, `ValidationError`,
-  `AssignmentError`.
+- `paths.py` — `app_paths()` → `AppPaths` (config, data, log folders per OS; `INVISIBLE_FRIEND_HOME`
+  overrides all) with `settings_file`, `env_file`, `history_dir` and, per event,
+  `event_history_dir(id)` (`history/<id>`) and `draw_file(id)` (`draws/<id>.json`).
+  `migrate_legacy_files()` copies a checkout's `config/settings.yaml` / `.env` once, never
+  overwriting. Resolving creates nothing.
+- `config.py` — `Config(config_path, env_path, event)`: loads the app folder's `.env` (env vars
+  win), parses the YAML into `ConfigData` — an `events` list, or the legacy top-level
+  participants / restrictions / gift read as one event — and opens `event` (name or id) or
+  `app.active_event`. Exposes `event` / `events` / `participants` / `players` / `restrictions` /
+  `gift` (the open event's), `max_attempts` / `smtp_*` / `language` / `data`, and
+  `email_sender` / `email_password` from env. Anything missing or malformed → `ConfigError`. `save_settings()` writes the YAML back (atomic, header,
+  pairs inline); `write_credentials()` writes the `.env` (atomic, owner-only, keeps other keys,
+  updates `os.environ`).
+- `models.py` — `Person` (name + well-formed email + `active`; hashed and compared **by name
+  only**), `Assignment`, `GiftDetails` (frozen: exchange day/month, `min_budget`, optional
+  `max_budget`; rejects an impossible date and a maximum below the minimum), `EventData` (id,
+  name, participants, restrictions, gift; `players` = the active ones), `ConfigData` (events +
+  `active_event` + the shared language / SMTP / `max_attempts`; `participants` / `restrictions` /
+  `gift` delegate to the open event), `slugify()` / `unique_id()`, `is_valid_email()`.
+- `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError` (with
+  `ServerUnreachableError`, `LoginRejectedError`), `ValidationError`, `AssignmentError` (with
+  `ImpossibleDrawError`).
 - `validators.py` — `PairValidator`: restrictions as `set[frozenset[str]]` so `A-B` == `B-A`;
-  `is_valid_pair()`, `validate_cycle()` (checks every edge including the wrap-around).
-- `services/secret_santa.py` — `SecretSantaService.generate_assignments()`: shuffle, build the cycle
-  `person[i] → person[(i+1) % n]`, retry up to `max_attempts` until the validator passes; raises
-  `AssignmentError` with <2 participants or when attempts run out.
-- `services/email_service.py` — `EmailService`: builds the `EmailMessage`, sends over
-  `smtplib.SMTP_SSL` over **one session reused for the whole batch** (`_session()`), and
-  `send_assignments()` returns `(successful, failed)`. A participant with no email is a logged
-  warning + a failure count, never an exception. INFO names only the recipient (`Email sent to X`),
-  never the receiver.
-- `templates/email_template.py` — `EmailTemplate`: `SUBJECT` and `render_body(name, assigned, gift)`
-  (Spanish copy, plain text only). The date and the budget line — minimum alone, single amount or
-  range — come from the `GiftDetails` that `EmailService` is built with (`Config.gift`).
-- `utils/logger.py` — `get_logger(name)` is a plain per-module `logging.getLogger`; the handlers live
-  on the `invisible_friend` package logger and are attached once by `configure_logging(debug=...)`,
-  which `main()` calls first. UTF-8 console + rotating `logs/invisible_friend.log`, both at INFO, or
-  DEBUG with `--debug`. Importing the package configures nothing and creates no `logs/`.
-  `utils/file_handler.py` — `save_json` / `load_json` / `save_assignments`, UTF-8,
-  `ensure_ascii=False`.
-- `__main__.py` — `InvisibleFriendApp` (wires everything; `_build_email_service()` reads the
-  credentials only for a real send) + `parse_args()` / `main()` (`--send`, `--debug`,
-  `--hide-draw`, `--config`, `--output`, `--version`). `--hide-draw` skips printing the draw (the
-  JSON still records it) and is mutually exclusive with `--debug`, whose console handler would echo
-  it. `main.py` at the root is a thin launcher. `__init__.py` exposes `__version__` from installed
-  metadata.
+  `is_valid_pair()`, `validate_cycle()` (every edge, wrap-around included).
+- `services/secret_santa.py` — `generate_assignments()`: shuffle (`SystemRandom`), build the cycle
+  `person[i] → person[(i+1) % n]`, up to `max_attempts` shuffles and then a systematic
+  search (bounded by `SEARCH_LIMIT`); the mapping is returned **in the participants' order**.
+  `ImpossibleDrawError` only when it is proven that no draw exists; `AssignmentError` with <2
+  participants or when the search gives up.
+- `services/email_service.py` — `EmailService(..., gift, language)`: one SMTP session per batch
+  (`_session()`); `send_assignments()` and `send_test_emails()` share `_send_many()` and return
+  `(successful, failed)`, with optional `progress(done, total)`, `on_delivery(name, delivered)` and,
+  for a draw, `on_session()` (signed in, nothing sent yet). Only *opening* the session can fail:
+  `ServerUnreachableError` / `LoginRejectedError`, with a timeout; a bad goodbye is just logged.
+  `check_login()` signs in and sends nothing. INFO names only the recipient.
+- `templates/email_template.py` — `EmailTemplate`: `subject(lang)`, `render_body(name, assigned,
+  gift, lang)`, `exchange_date()`, `budget()` (minimum alone, single amount or range),
+  `test_subject()` / `render_test_body()`. All copy comes from the catalogues.
+- `i18n.py` — `Catalog(lang).text(key, **values)` over `locales/*.json`; falls back to English, then
+  to the key. `available_languages()`, `locales_folder()` (handles PyInstaller's `_MEIPASS`).
+- `history.py` — `DrawHistory(event folder)`: one JSON per real send named
+  `YYYY-MM-DD_HH-MM-SS.json`, with per-person `Delivery` (address, delivered, when) and the
+  `GiftDetails`/language used; `archive()` before the first email, `update_deliveries()` after
+  each one (and after a resend), `DrawRecord.undelivered()`; `prune()` deletes records
+  older than a year and `clear()` all of them (only files it names); `prune_all(root)` prunes
+  every event's folder.
+- `utils/logger.py` — `configure_logging(debug, log_dir, console)`: handlers on the package logger,
+  attached once; the log defaults to the app log folder; the window passes `console=False`.
+  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text, private)`.
+- `__main__.py` — `InvisibleFriendApp(config_path, paths, event)`: draws the event's players;
+  `deliver()` sends for real, archiving the draw before the first email and each outcome as it
+  happens (shared with the window);
+  `parse_args()` / `main()` (`--send`, `--debug` | `--hide-draw`, `--config`, `--event`,
+  `--output`, `--version`), which adopts legacy files and prunes every history first.
+- `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave, events (open,
+  create or copy, rename, delete with their history), who takes part, test draw, send, test
+  emails, history recipients, resend, `draw_steps()`, `current_draw()`; `window.json` keeps the tutorial
+  state and how the test emails went, by address; **no Tk**, fully tested), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
+  `dialogs.py` (modal callback-driven windows), `tour.py` (guided tour), `widgets.py`
+  (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
+  `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
+- Root: `main.py` / `gui.py` launchers; `build-local.ps1|bat|sh` + `.github/workflows/release.yml`
+  (PyInstaller, release on version bump); `scripts/make_icon.py` → `assets/icon.ico`.
 
 ## Conventions
-- Read configuration from the `Config` object, never scattered `os.getenv` or a second
-  `yaml.safe_load`. New code logs via `get_logger(__name__)`, not `print` (the `print`s in
-  `__main__.py` and `print_assignments()` are the deliberate CLI output).
-- Type-hint new public functions (`mypy` runs with `disallow_untyped_defs` and
-  `disallow_any_generics`, so a bare `dict` is rejected). Raise the project's own exceptions, never a
-  bare `Exception`; chain with `raise ... from e`.
-- Log lazily: `logger.info("Saved to %s", path)`, not an f-string — ruff's `G` ruleset enforces it.
-- Config is validated at load time: duplicate participant names, malformed restriction pairs,
-  non-numeric `max_attempts` / `smtp_port`, and a `gift` section with an unknown key, an impossible
-  date or a maximum below the minimum all raise `ConfigError` rather than failing later.
+- Read configuration from `Config` (or the window's `GuiController`), never scattered `os.getenv`
+  or a second `yaml.safe_load`. New code logs via `get_logger(__name__)`, not `print`.
+- The window's logic goes in `GuiController` and is tested there; `app.py` only maps clicks to
+  controller calls. Network work runs on a worker thread; only the Tk thread touches widgets.
+- Sizes in pixels are given at 100 % and multiplied by `ui_scale()` (`label(wrap=)` and `table()`
+  already do it). Colours, fonts and paddings come from `gui/theme.py`; a new (text, background) pair goes into
+  `TEXT_PAIRS` and must clear 4.5:1.
+- Type-hint new public functions (`mypy`: `disallow_untyped_defs`, `disallow_any_generics`). Raise
+  the project's own exceptions, chained with `raise ... from e`. Log lazily (`%s`, ruff `G`).
+- Config is validated at load time: duplicate names, malformed restrictions, non-numeric numbers,
+  an unsupported `app.language`, a bad `gift` section, a non-boolean `active`, and bad `events`
+  (duplicate names or ids, an id that is not a slug, unknown keys, both layouts at once, an
+  unknown `--event`) all raise `ConfigError`.
 - Layering points downward only: `models`/`validators` never import a service; no service imports
-  `__main__`.
-- **Domain invariants**: the assignment is a single cycle (no fixed points, no sub-cycles), everyone
-  gives once and receives once, and restrictions are symmetric. Tests assert these invariants over
-  many runs rather than one expected mapping — the shuffle is random.
-- Version is single-sourced in `pyproject.toml` (SemVer); changes tracked in `CHANGELOG.md`.
+  `__main__`; nothing below `gui/` imports Tk.
+- **Domain invariants**: a single cycle (no fixed points, no sub-cycles), everyone gives and
+  receives once, symmetric restrictions; a resend reuses the archived assignment, never a new draw.
+  No email of a draw goes out before that draw is in the history.
+  Only the open event's **players** (`active`) are drawn and emailed; someone left out keeps their
+  restrictions. Each event's history lives in `history/<id>`: the id never changes on a rename,
+  and deleting the event deletes its history and last draw.
+  Tests assert invariants over many runs, never one expected mapping.
+- Version is single-sourced in `pyproject.toml` (SemVer); changes tracked in `CHANGELOG.md`. A
+  version bump merged to `master` publishes a Release with the executable.

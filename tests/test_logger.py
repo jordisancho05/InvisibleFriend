@@ -11,8 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from invisible_friend.paths import app_paths
 from invisible_friend.utils import logger as logger_module
-from invisible_friend.utils.logger import PACKAGE_LOGGER, configure_logging, get_logger
+from invisible_friend.utils.logger import (
+    LOG_FILENAME,
+    PACKAGE_LOGGER,
+    configure_logging,
+    get_logger,
+)
 
 
 def _package_handlers() -> list[logging.Handler]:
@@ -77,6 +83,23 @@ def test_the_log_file_rotates(tmp_path: Path) -> None:
     assert rotating, "the log file handler must rotate"
     assert rotating[0].maxBytes > 0
     assert rotating[0].backupCount > 0
+
+
+def test_the_log_goes_to_the_app_log_folder_by_default() -> None:
+    """With no folder given, the log lands in the app's own log folder."""
+    configure_logging()
+
+    files = [h.baseFilename for h in _package_handlers() if isinstance(h, RotatingFileHandler)]
+    assert files == [str(app_paths().log_dir / LOG_FILENAME)]
+
+
+def test_without_console_only_the_file_is_written(tmp_path: Path) -> None:
+    """The window has no console (pythonw): it logs to the file alone."""
+    configure_logging(log_dir=tmp_path, console=False)
+
+    handlers = _package_handlers()
+    assert len(handlers) == 1
+    assert isinstance(handlers[0], RotatingFileHandler)
 
 
 def test_importing_the_module_creates_no_log_directory(

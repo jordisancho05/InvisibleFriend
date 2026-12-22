@@ -1,76 +1,97 @@
 """Email templates for the assignments.
 
-The identifiers are English; the copy the participants read stays in Spanish.
+The identifiers are English; every line the participants read comes from the
+language catalogues in ``locales/`` (Spanish by default, English too).
 """
 
+from invisible_friend.i18n import DEFAULT_LANGUAGE, Catalog
 from invisible_friend.models import GiftDetails
-
-# Participant-facing copy, so Spanish like the rest of the email body.
-_MONTH_NAMES = (
-    "enero",
-    "febrero",
-    "marzo",
-    "abril",
-    "mayo",
-    "junio",
-    "julio",
-    "agosto",
-    "septiembre",
-    "octubre",
-    "noviembre",
-    "diciembre",
-)
 
 
 class EmailTemplate:
     """Templates for the Secret Santa emails."""
 
-    SUBJECT = "🎁 ¡Tu Amigo Invisible! 🎁"
+    @staticmethod
+    def subject(language: str = DEFAULT_LANGUAGE) -> str:
+        """The subject line, which never reveals the assignment."""
+        return Catalog(language).text("email.subject")
 
     @staticmethod
-    def render_body(name: str, assigned_person: str, gift: GiftDetails | None = None) -> str:
+    def render_body(
+        name: str,
+        assigned_person: str,
+        gift: GiftDetails | None = None,
+        language: str = DEFAULT_LANGUAGE,
+    ) -> str:
         """
         Render the plain-text email body.
 
-        The lines are assembled instead of using a triple-quoted literal so the
-        source indentation never reaches the participant's inbox.
+        The lines are assembled one by one, so no source indentation can reach the
+        participant's inbox.
 
         Args:
             name: Name of the recipient
             assigned_person: Name of their secret friend
             gift: Exchange date and budget; the defaults when omitted
+            language: Language code of the email
 
         Returns:
-            Formatted email body (Spanish copy)
+            Formatted email body
         """
+        text = Catalog(language).text
         details = gift if gift is not None else GiftDetails()
-        return (
-            f"Hola {name},\n"
-            "\n"
-            "¡Felicidades! 🎉\n"
-            "\n"
-            f"Tu amigo invisible es: {assigned_person}\n"
-            "\n"
-            "Recuerda:\n"
-            "- Prepara un regalo especial\n"
-            f"- El regalo se entrega el día {EmailTemplate._exchange_date(details)}\n"
-            f"- {EmailTemplate._budget(details)}\n"
-            "- Mantén el secreto hasta el final\n"
-            "- ¡Que disfrutes! 🎁\n"
-            "\n"
-            "¡Gracias por participar!\n"
-        )
+        date = EmailTemplate.exchange_date(details, language)
+        lines = [
+            text("email.greeting", name=name),
+            "",
+            text("email.congrats"),
+            "",
+            text("email.assigned", assigned=assigned_person),
+            "",
+            text("email.remember"),
+            f"- {text('email.prepare')}",
+            f"- {text('email.exchange', date=date)}",
+            f"- {EmailTemplate.budget(details, language)}",
+            f"- {text('email.secret')}",
+            f"- {text('email.enjoy')}",
+            "",
+            text("email.thanks"),
+        ]
+        return "\n".join(lines) + "\n"
 
     @staticmethod
-    def _exchange_date(gift: GiftDetails) -> str:
-        """Write the exchange date as the email shows it: the day, then the month's name."""
-        return f"{gift.exchange_day} de {_MONTH_NAMES[gift.exchange_month - 1]}"
+    def exchange_date(gift: GiftDetails, language: str = DEFAULT_LANGUAGE) -> str:
+        """The exchange date as the email writes it, with the month's name."""
+        catalog = Catalog(language)
+        month = catalog.text(f"months.{gift.exchange_month}")
+        return catalog.text("email.date", day=gift.exchange_day, month=month)
 
     @staticmethod
-    def _budget(gift: GiftDetails) -> str:
-        """Write the budget line: a minimum alone, a fixed amount or a range."""
+    def budget(gift: GiftDetails, language: str = DEFAULT_LANGUAGE) -> str:
+        """The budget sentence: a minimum alone, a single amount or a range."""
+        catalog = Catalog(language)
         if gift.max_budget is None:
-            return f"El presupuesto mínimo es de {gift.min_budget} €"
+            return catalog.text("email.budget_min", min=gift.min_budget)
         if gift.max_budget == gift.min_budget:
-            return f"El presupuesto del regalo es de {gift.min_budget} €"
-        return f"El presupuesto del regalo es de entre {gift.min_budget} € y {gift.max_budget} €"
+            return catalog.text("email.budget_fixed", min=gift.min_budget)
+        return catalog.text("email.budget_range", min=gift.min_budget, max=gift.max_budget)
+
+    @staticmethod
+    def test_subject(language: str = DEFAULT_LANGUAGE) -> str:
+        """Subject of the test email that checks every address before the draw."""
+        return Catalog(language).text("email.test_subject")
+
+    @staticmethod
+    def render_test_body(name: str, language: str = DEFAULT_LANGUAGE) -> str:
+        """The test email: greets the person and says no draw has been made yet."""
+        text = Catalog(language).text
+        lines = [
+            text("email.greeting", name=name),
+            "",
+            text("email.test_line"),
+            "",
+            text("email.test_next"),
+            "",
+            text("email.test_thanks"),
+        ]
+        return "\n".join(lines) + "\n"

@@ -76,8 +76,52 @@ def test_equal_minimum_and_maximum_is_a_fixed_budget() -> None:
 
 def test_subject_mentions_the_secret_friend_theme() -> None:
     """The subject identifies the email without revealing the assignment."""
-    assert "Amigo Invisible" in EmailTemplate.SUBJECT
-    assert "Bob" not in EmailTemplate.SUBJECT
+    assert "Amigo Invisible" in EmailTemplate.subject()
+    assert "Secret Santa" in EmailTemplate.subject("en")
+
+
+def test_the_spanish_body_is_exactly_the_one_participants_already_know() -> None:
+    """Moving the copy into the catalogues must not change a single character."""
+    assert EmailTemplate.render_body("Alice", "Bob") == (
+        "Hola Alice,\n"
+        "\n"
+        "¡Felicidades! 🎉\n"
+        "\n"
+        "Tu amigo invisible es: Bob\n"
+        "\n"
+        "Recuerda:\n"
+        "- Prepara un regalo especial\n"
+        "- El regalo se entrega el día 24 de diciembre\n"
+        "- El presupuesto mínimo es de 30 €\n"
+        "- Mantén el secreto hasta el final\n"
+        "- ¡Que disfrutes! 🎁\n"
+        "\n"
+        "¡Gracias por participar!\n"
+    )
+
+
+def test_the_english_body_names_both_people() -> None:
+    """In English the email still greets the recipient and names who they gift to."""
+    body = EmailTemplate.render_body("Alice", "Bob", language="en")
+
+    assert body.startswith("Hi Alice,\n")
+    assert "You are the Secret Santa for: Bob" in body
+    assert "Hola" not in body
+
+
+def test_the_english_body_writes_dates_and_money_the_english_way() -> None:
+    """Month before day, and the euro sign before the amount."""
+    gift = GiftDetails(exchange_day=24, exchange_month=12, min_budget=30, max_budget=50)
+
+    body = EmailTemplate.render_body("Alice", "Bob", gift, "en")
+
+    assert "The gifts are exchanged on December 24" in body
+    assert "The gift budget is between €30 and €50" in body
+
+
+def test_the_english_minimum_only_budget() -> None:
+    """Without a maximum, the English email states the minimum alone."""
+    assert EmailTemplate.budget(GiftDetails(), "en") == "The minimum budget is €30"
 
 
 def test_body_has_no_leading_indentation() -> None:

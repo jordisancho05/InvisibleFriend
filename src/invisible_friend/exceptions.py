@@ -19,6 +19,18 @@ class EmailError(InvisibleFriendError):
     pass
 
 
+class ServerUnreachableError(EmailError):
+    """No conversation with the mail server: no network, a wrong address, a timeout."""
+
+    pass
+
+
+class LoginRejectedError(EmailError):
+    """The mail server refused the sender's address or password."""
+
+    pass
+
+
 class ValidationError(InvisibleFriendError):
     """Validation error."""
 
@@ -27,5 +39,11 @@ class ValidationError(InvisibleFriendError):
 
 class AssignmentError(InvisibleFriendError):
     """Error while generating the assignments."""
+
+    pass
+
+
+class ImpossibleDrawError(AssignmentError):
+    """The restrictions leave no valid draw at all: proven, not just not found."""
 
     pass
