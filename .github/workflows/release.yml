@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  # Every push to master. The release is only published when the version in
+  # pyproject.toml changed in that push — no manual tagging involved.
+  push:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # needed to create the tag, the Release and upload the assets
+
+env:
+  APP_NAME: InvisibleFriend
+  # Shared PyInstaller flags for both builds, so the one-file and one-dir artifacts
+  # can't drift apart. Keep them in step with build-local.ps1 / .bat / .sh.
+  #
+  # NOTE: --add-data is deliberately NOT here. `pyinstaller $PYI_COMMON` relies on word
+  # splitting, which does NOT perform quote removal: a quoted --add-data entry would
+  # reach PyInstaller with its quotes and abort the build. It is passed as a properly
+  # quoted argument at each call site.
+  PYI_COMMON: >-
+    --noconfirm --clean --windowed
+    --name InvisibleFriend
+    --paths src
+    --exclude-module PyInstaller
+    --exclude-module pytest
+    --exclude-module setuptools
+    --exclude-module numpy
+    --exclude-module matplotlib
+    --exclude-module pandas
+    --exclude-module scipy
+    --exclude-module PyQt5
+    --exclude-module PyQt6
+    --exclude-module PySide2
+    --exclude-module PySide6
+    --exclude-module IPython
+    --exclude-module jupyter
+    --exclude-module notebook
+
+jobs:
+  # Cheap gate: decide whether this push bumped the version. Everything else
+  # depends on it, so a push that doesn't touch the version costs a few seconds.
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2       # this commit + its parent, to diff the version
+
+      - name: Detect version bump
+        id: check
+        shell: bash
+        run: |
+          read_version() {
+            python -c "import tomllib,sys;print(tomllib.loads(sys.stdin.read())['project']['version'])"
+          }
+
+          CURRENT=$(cat pyproject.toml | read_version)
+          echo "Current version: $CURRENT"
+          echo "version=$CURRENT" >> "$GITHUB_OUTPUT"
+
+          # A tag that already exists means this version was released before.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$CURRENT" >/dev/null 2>&1; then
+            echo "Tag v$CURRENT already exists — nothing to release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Manual runs release whatever version is in pyproject.toml (if untagged).
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual run — releasing v$CURRENT."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Otherwise release only when this push actually changed the version.
+          if git show "HEAD~1:pyproject.toml" > /tmp/previous.toml 2>/dev/null; then
+            PREVIOUS=$(cat /tmp/previous.toml | read_version)
+            echo "Previous version: $PREVIOUS"
+            if [ "$CURRENT" = "$PREVIOUS" ]; then
+              echo "Version unchanged — skipping the release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "Version bumped to $CURRENT — releasing."
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+  build-release:
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package + dev and build tools
+        run: python -m pip install -e ".[dev,build]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Run tests before releasing
+        run: pytest -q
+
+      # The executable's icon is optional and must be a .ico (PyInstaller rejects .png on
+      # Windows). PYI_ICON stays empty when the file is absent, so the build still works.
+      - name: Resolve the executable icon
+        shell: bash
+        run: |
+          if [ -f "assets/icon.ico" ]; then
+            echo "PYI_ICON=--icon assets/icon.ico" >> "$GITHUB_ENV"
+          else
+            echo "PYI_ICON=" >> "$GITHUB_ENV"
+            echo "::notice::assets/icon.ico not found - building with the default icon."
+          fi
+
+      # One-file build: a single .exe the user just downloads and runs.
+      - name: Build one-file executable
+        shell: bash
+        run: pyinstaller $PYI_COMMON $PYI_ICON --add-data "src/invisible_friend/locales;invisible_friend/locales" --onefile gui.py
+
+      - name: Stage the one-file artifact
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          mv "dist/${APP_NAME}.exe" "artifacts/${APP_NAME}-v${VERSION}.exe"
+          rm -rf dist build
+
+      # One-dir build: faster start-up, shipped as a .zip.
+      - name: Build one-dir executable
+        shell: bash
+        run: pyinstaller $PYI_COMMON $PYI_ICON --add-data "src/invisible_friend/locales;invisible_friend/locales" --onedir gui.py
+
+      - name: Zip the one-dir build
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/$env:APP_NAME/*" -DestinationPath "artifacts/$env:APP_NAME-v$env:VERSION-onedir.zip"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # The tag is created by this action from the current commit.
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          generate_release_notes: true
+          # GitHub attaches the source code .zip / .tar.gz automatically.
+          files: |
+            artifacts/${{ env.APP_NAME }}-v${{ env.VERSION }}.exe
+            artifacts/${{ env.APP_NAME }}-v${{ env.VERSION }}-onedir.zip
