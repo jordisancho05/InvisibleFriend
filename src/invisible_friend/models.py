@@ -165,6 +165,17 @@ class EventData:
         """The participants taking part this time: the draw and its emails use only these."""
         return [person for person in self.participants if person.active]
 
+    def shared_addresses(self) -> list[list[str]]:
+        """The players who get their email at one same address, one list of names per address.
+
+        Whoever reads that inbox learns what each of them got: right for a family
+        with one mailbox, a leak when the address was mistyped or pasted twice.
+        """
+        by_address: dict[str, list[str]] = {}
+        for person in self.players:
+            by_address.setdefault(person.email.casefold(), []).append(person.name)
+        return [names for names in by_address.values() if len(names) > 1]
+
 
 @dataclass
 class ConfigData:

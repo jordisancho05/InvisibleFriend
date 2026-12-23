@@ -1,7 +1,7 @@
 """Fixtures shared across the whole suite.
 
-All the data is fictional: the real participants live only in
-`config/settings.yaml`, which is not versioned and no test should read.
+All the data is fictional: the real participants live only in the app folder's
+`settings.yaml`, outside the repo, which no test should read.
 """
 
 import logging

@@ -4,11 +4,13 @@ import json
 import os
 import stat
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from invisible_friend.exceptions import InvisibleFriendError
-from invisible_friend.utils.file_handler import FileHandler
+from invisible_friend.utils import file_handler
+from invisible_friend.utils.file_handler import REPLACE_ATTEMPTS, FileHandler
 
 
 def test_save_and_load_preserves_the_data(tmp_path: Path) -> None:
@@ -89,10 +91,46 @@ def test_atomic_write_keeps_unix_line_endings(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
-def test_a_private_atomic_write_is_owner_only(tmp_path: Path) -> None:
-    """The .env with the app password is created readable by its owner alone."""
-    path = tmp_path / ".env"
+def test_whatever_is_written_is_owner_only(tmp_path: Path) -> None:
+    """The app password and the draws: no other account of the computer can read them."""
+    credentials, draw = tmp_path / ".env", tmp_path / "draw.json"
 
-    FileHandler.write_text_atomically(path, "PASSWORD=x\n", private=True)
+    FileHandler.write_text_atomically(credentials, "PASSWORD=x\n")
+    FileHandler.save_assignments(draw, {"Alice": "Bob", "Bob": "Alice"})
 
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
+    assert stat.S_IMODE(draw.stat().st_mode) == 0o600
+
+
+def test_a_file_held_for_an_instant_is_written_all_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows an antivirus reading the file makes the replacement fail for a moment."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    path = tmp_path / "settings.yaml"
+    held = [PermissionError(5, "in use")] * (REPLACE_ATTEMPTS - 1)
+    real = os.replace
+
+    with patch("os.replace", side_effect=[*held, None]) as replace:
+        FileHandler.write_text_atomically(path, "new: 1\n")
+    assert replace.call_count == REPLACE_ATTEMPTS
+
+    real(tmp_path / "settings.yaml.tmp", path)
+    assert path.read_text(encoding="utf-8") == "new: 1\n"
+
+
+def test_a_file_held_for_good_is_an_error_and_keeps_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It does not insist for ever, and says that nothing was saved."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    path = tmp_path / "settings.yaml"
+    path.write_text("old: 1\n", encoding="utf-8")
+
+    with (
+        patch("os.replace", side_effect=PermissionError(5, "in use")),
+        pytest.raises(InvisibleFriendError),
+    ):
+        FileHandler.write_text_atomically(path, "new: 1\n")
+
+    assert path.read_text(encoding="utf-8") == "old: 1\n"

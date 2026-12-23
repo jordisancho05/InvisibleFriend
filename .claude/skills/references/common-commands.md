@@ -28,6 +28,7 @@ python main.py                             # generate → print → save JSON �
 python main.py --send                      # actually send over SMTP and archive the draw
 python main.py --debug                     # also record the draw itself in the log file
 python main.py --send --hide-draw          # send without printing who got whom
+python main.py --send --again              # a second, different draw for the same exchange
 python main.py --event Reyes               # another event than the one last opened
 python main.py --config other.yaml --output out.json
 python main.py --help                      # all flags
@@ -38,6 +39,8 @@ invisible-friend-gui                       # window script (no console on Window
 ```
 - The default CLI run **does not send email**: `--send` is the only path that opens an SMTP
   connection, and the only one that reads `MAILSENDER` / `PASSWORD`. A dry run needs no `.env`.
+- `--send` stops when this exchange's draw already went out (`AlreadySentError`): resend it from the
+  window's History, or add `--again` to give everybody a different person.
 - The JSON (`draws/<event>.json`), the history (`history/<event>/`, one file per real send,
   pruned after a year) and the rotating `invisible_friend.log` live in the app data/log folders.
 - Without `--event` the CLI draws the event last opened in the window (`app.active_event`), or
@@ -61,7 +64,8 @@ pytest --cov=invisible_friend --cov-report=term-missing   # coverage (opt-in, no
   `INVISIBLE_FRIEND_HOME` at a temporary folder. A test that opens a socket is a bug.
 - Randomness: `SecretSantaService` shuffles, so assert **invariants** (it's a cycle, no forbidden
   pair, everyone appears once) — never a fixed expected mapping.
-- `tests/test_gui_app.py` needs a display; it skips itself where Tk cannot start (CI).
+- `tests/test_gui_app.py` needs a display; it skips itself where Tk cannot start (the CI's Linux jobs).
+  With `REQUIRE_TK=1` (the CI's Windows job, the release) that is a failure instead.
 
 ## Lint / format / types
 ```powershell

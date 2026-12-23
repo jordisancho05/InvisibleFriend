@@ -985,3 +985,32 @@ def test_the_days_left_to_the_exchange(family: GuiController, today: datetime, d
     family.set_gift(24, 12, 30, None)
 
     assert GuiController(app_paths(), lambda: today).days_left() == days
+
+
+def test_a_shared_address_is_pointed_out_without_blocking(family: GuiController) -> None:
+    """A family mailbox is fine; an address pasted twice would leak somebody's result."""
+    assert family.shares_address_with("Alice") == []
+
+    family.update_person("Bob", "Bob", "Alice@example.com")
+
+    assert family.shares_address_with("Alice") == ["Bob"]
+    assert family.shares_address_with("Charlie") == []
+    step = family.draw_steps()[0]
+    assert (step.state, step.key) == ("done", "gui.step_people_shared")
+    for code in ("es", "en"):
+        assert "Alice, Bob" in Catalog(code).text(step.key, **step.values)
+
+    family.set_active("Bob", False)
+    assert family.shares_address_with("Alice") == [], "Bob gets no email this time"
+
+
+def test_a_failed_attempt_does_not_replace_the_saved_draw(sent_draw: GuiController) -> None:
+    """Without network nobody gets the new draw, so the file keeps the one they have."""
+    saved_draw = app_paths().draw_file(sent_draw.data.event.id)
+    received = saved_draw.read_bytes()
+
+    with patch("smtplib.SMTP_SSL", side_effect=OSError("no network")):
+        for _ in range(5):  # one new draw could happen to be the same
+            with pytest.raises(EmailError):
+                sent_draw.send()
+            assert saved_draw.read_bytes() == received

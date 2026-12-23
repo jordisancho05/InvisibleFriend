@@ -24,7 +24,8 @@ share the same settings.
 
 ## 📥 Download and run (Windows)
 
-1. Download the latest release from GitHub → **Releases**:
+1. Download the latest release from GitHub → **Releases** (if there is none yet, see *Build the
+   executable* or *Install from source* below):
    - `InvisibleFriend-vX.Y.Z.exe` — a single executable: download and run.
    - `InvisibleFriend-vX.Y.Z-onedir.zip` — a folder; starts faster (unzip and run the `.exe` inside).
 2. The first start opens a **guided tour** of every section. Skip it whenever you like; Settings
@@ -55,7 +56,8 @@ The chooser at the top of the menu says which event is open: Participants, Restr
 Draw and History always work on that one, while the sender and the language are shared. Every
 change is saved at once. A real send always makes a **new** draw (the test draw may have been
 seen) and asks for confirmation first, naming the event. If a draw was already sent for this
-exchange it warns you: a second one would give everybody a different person.
+exchange it warns you: a second one would give everybody a different person. It also points out two
+people with the same email address, because whoever reads it would see both results.
 
 The draw is saved in the history before the first email goes out. If the delivery is cut short
 (the connection drops, the computer turns off), **do not send again**: open History, see who is
@@ -145,6 +147,7 @@ the minimum or an unknown key stops the run before anything is sent. A file from
 python main.py                    # draw → print → save JSON → SIMULATE the emails
 python main.py --send             # really send
 python main.py --send --hide-draw # send without printing who got whom
+python main.py --send --again     # a second, different draw for the same exchange
 python main.py --event Reyes      # another event than the one last opened
 python main.py --debug            # also record the draw itself in the log file
 ```
@@ -152,12 +155,17 @@ python main.py --debug            # also record the draw itself in the log file
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--send` | Actually sends the emails (and archives the draw in the history) | disabled (simulates) |
+| `--again` | With `--send`: make and send a new draw even if this exchange's already went out | disabled (refuses) |
 | `--debug` | Also records the draw itself in the log file | disabled |
 | `--hide-draw` | Does not print who was drawn for whom. Cannot be combined with `--debug` | disabled |
 | `--config PATH` | Path to the settings YAML | the app folder's `settings.yaml` |
 | `--event NAME` | The event to draw, by name or id (case-insensitive) | the one last opened in the window |
 | `--output PATH` | Where to save the assignments JSON | `draws/<event>.json` in the app data folder |
 | `--version` | Show the version | — |
+
+`--send` works once per exchange: a second draw would give everybody a different person, so it stops
+and says so. To send the *same* draw again, use History in the window; `--again` is for really
+starting over. If two people share an email address, it warns you.
 
 Only the people taking part in the event are drawn and emailed. The emails go out in the
 language set in `app.language`; the command line's own messages are English. Equivalent entry points: `python -m invisible_friend` and the `invisible-friend` script.
@@ -169,6 +177,8 @@ language set in `app.language`; the command line's own messages are English. Equ
 - Emails go out — and are logged and listed — in the participants' order, never in draw order.
   In draw order each person's receiver would simply be the next name.
 - The window shows a result only behind a warning and a second click.
+- On macOS and Linux only your user can read the files the app writes. On Windows they are in your
+  user's AppData folder.
 
 ---
 
@@ -221,7 +231,8 @@ ruff check . ; ruff format --check . ; mypy src       # lint, formatting, types
 
 No test opens a socket, reads your `.env` or touches your app folders: SMTP is patched,
 `INVISIBLE_FRIEND_HOME` points every test at a temporary folder, and the data is fake. The window's
-tests need a display; without one (e.g. in CI) they are skipped.
+tests need a display; without one they are skipped. The CI runs them on Windows, where `REQUIRE_TK=1`
+turns that skip into a failure.
 
 ---
 

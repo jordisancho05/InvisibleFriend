@@ -81,7 +81,8 @@ def configure_logging(
             console_handler.stream.reconfigure(encoding="utf-8", errors="replace")
         logger.addHandler(console_handler)
 
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # Only for its owner: with --debug the log holds the draw itself.
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     file_handler = RotatingFileHandler(
         log_dir / LOG_FILENAME,
         maxBytes=MAX_BYTES,

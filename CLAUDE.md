@@ -33,7 +33,8 @@ archives every real send in the event's history, kept for a year. Packaged app u
   placeholders (tested).
 - **Tests never touch the outside world**: no SMTP socket, no real `.env` or settings, no real app
   folders. The autouse fixture points `INVISIBLE_FRIEND_HOME` at a temporary folder; patch
-  `smtplib.SMTP_SSL`; fake names only. Tk tests skip themselves where Tk cannot start.
+  `smtplib.SMTP_SSL`; fake names only. Tk tests skip themselves where Tk cannot start, except under
+  `REQUIRE_TK` (the CI's Windows job and the release), where that is a failure.
 - **Don't commit or push** unless explicitly asked.
 
 ## Stack
@@ -53,6 +54,7 @@ python main.py                    # generate → print → save JSON → SIMULAT
 python main.py --send             # actually send (and archive the draw)
 python main.py --debug            # also record the draw itself in the log file
 python main.py --send --hide-draw # send without printing who got whom (organiser who takes part)
+python main.py --send --again     # a second, different draw for the same exchange (refused without it)
 python main.py --event Reyes      # another event than the one last opened (name or id)
 pytest                            # test suite (no network, no SMTP, no real app folders)
 ruff check . ; mypy src           # lint + types
@@ -78,12 +80,13 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - `models.py` — `Person` (name + well-formed email + `active`; hashed and compared **by name
   only**), `Assignment`, `GiftDetails` (frozen: exchange day/month, `min_budget`, optional
   `max_budget`; rejects an impossible date and a maximum below the minimum), `EventData` (id,
-  name, participants, restrictions, gift; `players` = the active ones), `ConfigData` (events +
+  name, participants, restrictions, gift; `players` = the active ones, `shared_addresses()` = players
+  with one same email), `ConfigData` (events +
   `active_event` + the shared language / SMTP / `max_attempts`; `participants` / `restrictions` /
   `gift` delegate to the open event), `slugify()` / `unique_id()`, `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError` (with
   `ServerUnreachableError`, `LoginRejectedError`), `ValidationError`, `AssignmentError` (with
-  `ImpossibleDrawError`).
+  `ImpossibleDrawError`), `AlreadySentError`.
 - `validators.py` — `PairValidator`: restrictions as `set[frozenset[str]]` so `A-B` == `B-A`;
   `is_valid_pair()`, `validate_cycle()` (every edge, wrap-around included).
 - `services/secret_santa.py` — `generate_assignments()`: shuffle (`SystemRandom`), build the cycle
@@ -105,16 +108,19 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - `history.py` — `DrawHistory(event folder)`: one JSON per real send named
   `YYYY-MM-DD_HH-MM-SS.json`, with per-person `Delivery` (address, delivered, when) and the
   `GiftDetails`/language used; `archive()` before the first email, `update_deliveries()` after
-  each one (and after a resend), `DrawRecord.undelivered()`; `prune()` deletes records
+  each one (and after a resend), `DrawRecord.undelivered()`; `current(gift)` = the draw already
+  sent for the coming exchange; `prune()` deletes records
   older than a year and `clear()` all of them (only files it names); `prune_all(root)` prunes
   every event's folder.
 - `utils/logger.py` — `configure_logging(debug, log_dir, console)`: handlers on the package logger,
   attached once; the log defaults to the app log folder; the window passes `console=False`.
-  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text, private)`.
+  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text)` (owner-only, and it
+  insists while another program holds the file).
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event)`: draws the event's players;
-  `deliver()` sends for real, archiving the draw before the first email and each outcome as it
-  happens (shared with the window);
-  `parse_args()` / `main()` (`--send`, `--debug` | `--hide-draw`, `--config`, `--event`,
+  `deliver()` sends for real, saving and archiving the draw before the first email and each outcome
+  as it happens (shared with the window); `run(send=True)` refuses a second draw for the same
+  exchange (`AlreadySentError`) unless `again`;
+  `parse_args()` / `main()` (`--send`, `--again`, `--debug` | `--hide-draw`, `--config`, `--event`,
   `--output`, `--version`), which adopts legacy files and prunes every history first.
 - `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave, events (open,
   create or copy, rename, delete with their history), who takes part, test draw, send, test
@@ -130,7 +136,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - Read configuration from `Config` (or the window's `GuiController`), never scattered `os.getenv`
   or a second `yaml.safe_load`. New code logs via `get_logger(__name__)`, not `print`.
 - The window's logic goes in `GuiController` and is tested there; `app.py` only maps clicks to
-  controller calls. Network work runs on a worker thread; only the Tk thread touches widgets.
+  controller calls. Network work runs on a worker thread, one job at a time; only the Tk thread
+  touches widgets, and no view is rebuilt while a job runs.
 - Sizes in pixels are given at 100 % and multiplied by `ui_scale()` (`label(wrap=)` and `table()`
   already do it). Colours, fonts and paddings come from `gui/theme.py`; a new (text, background) pair goes into
   `TEXT_PAIRS` and must clear 4.5:1.
@@ -144,7 +151,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `__main__`; nothing below `gui/` imports Tk.
 - **Domain invariants**: a single cycle (no fixed points, no sub-cycles), everyone gives and
   receives once, symmetric restrictions; a resend reuses the archived assignment, never a new draw.
-  No email of a draw goes out before that draw is in the history.
+  No email of a draw goes out before that draw is in the history, and an attempt that never signs
+  in changes neither the history nor the saved draw.
   Only the open event's **players** (`active`) are drawn and emailed; someone left out keeps their
   restrictions. Each event's history lives in `history/<id>`: the id never changes on a rename,
   and deleting the event deletes its history and last draw.

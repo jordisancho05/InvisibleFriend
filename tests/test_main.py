@@ -19,8 +19,12 @@ import pytest
 
 import invisible_friend
 from invisible_friend.__main__ import InvisibleFriendApp, main, parse_args
-from invisible_friend.exceptions import InvisibleFriendError, LoginRejectedError
-from invisible_friend.history import DrawHistory
+from invisible_friend.exceptions import (
+    AlreadySentError,
+    InvisibleFriendError,
+    LoginRejectedError,
+)
+from invisible_friend.history import Delivery, DrawHistory, DrawRecord
 from invisible_friend.paths import app_paths
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 
@@ -143,6 +147,7 @@ def test_parse_args_defaults_to_not_sending() -> None:
     args = parse_args([])
 
     assert args.send is False
+    assert args.again is False
     assert args.debug is False
     assert args.hide_draw is False
     assert args.config == app_paths().settings_file
@@ -539,3 +544,113 @@ def test_a_history_that_stops_writing_does_not_stop_the_emails(environment: Path
     connection = mock_smtp.return_value.__enter__.return_value
     assert connection.sendmail.call_count == len(app.config.players)
     assert len(app.history.records()) == 1
+
+
+def test_a_second_send_for_the_same_exchange_is_refused(
+    environment: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Running --send twice must not give everybody a second, different person."""
+    argv = ["--send", "--config", str(environment)]
+    with patch("smtplib.SMTP_SSL"):
+        assert main(argv) == 0
+    saved = app_paths().draw_file("navidad").read_text(encoding="utf-8")
+    capsys.readouterr()
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        code = main(argv)
+
+    assert code == 1
+    mock_smtp.assert_not_called()
+    assert len(DrawHistory(app_paths().event_history_dir("navidad")).records()) == 1
+    assert app_paths().draw_file("navidad").read_text(encoding="utf-8") == saved
+    console = capsys.readouterr().out
+    assert "already sent" in console and "--again" in console
+    assert "->" not in console, "no new draw was made, let alone shown"
+
+
+def test_again_sends_a_new_draw_on_purpose(environment: Path) -> None:
+    """The way out for whoever really wants to start over."""
+    argv = ["--send", "--config", str(environment)]
+    with patch("smtplib.SMTP_SSL"):
+        main(argv)
+        code = main([*argv, "--again"])
+
+    assert code == 0
+    assert len(DrawHistory(app_paths().event_history_dir("navidad")).records()) == 2
+
+
+def test_simulating_after_a_send_is_still_allowed(environment: Path) -> None:
+    """Only a real delivery can contradict the draw people already have."""
+    with patch("smtplib.SMTP_SSL"):
+        main(["--send", "--config", str(environment)])
+
+    assert main(["--config", str(environment), "--output", str(environment.parent / "o.json")]) == 0
+
+
+def test_again_needs_send(capsys: pytest.CaptureFixture[str]) -> None:
+    """Alone it would do nothing, so it says so."""
+    with pytest.raises(SystemExit):
+        parse_args(["--again"])
+
+    assert "--send" in capsys.readouterr().err
+
+
+def test_an_attempt_that_never_connects_keeps_the_saved_draw(environment: Path) -> None:
+    """The JSON holds the draw people received, not one that never left the computer."""
+    app = InvisibleFriendApp(environment)
+    with patch("smtplib.SMTP_SSL"):
+        app.run(send=True)
+    received = app_paths().draw_file("navidad").read_bytes()
+
+    with (
+        patch("smtplib.SMTP_SSL", side_effect=OSError("no network")),
+        patch.object(app, "generate_assignments", return_value={}) as other_draw,
+        pytest.raises(InvisibleFriendError),
+    ):
+        app.run(send=True, again=True)
+
+    other_draw.assert_called_once()
+    assert app_paths().draw_file("navidad").read_bytes() == received
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3], ids=["first", "middle", "last"])
+def test_an_outcome_the_history_missed_is_written_later(environment: Path, failing: int) -> None:
+    """A file held for an instant by an antivirus must not lose that person's result."""
+    app = InvisibleFriendApp(environment)
+    real, calls = app.history.update_deliveries, 0
+
+    def flaky(record: DrawRecord, updates: dict[str, Delivery]) -> DrawRecord:
+        nonlocal calls
+        calls += 1
+        if calls == failing:
+            raise InvisibleFriendError("in use")
+        return real(record, updates)
+
+    with patch("smtplib.SMTP_SSL"), patch.object(app.history, "update_deliveries", flaky):
+        app.run(send=True)
+
+    record = app.history.records()[0]
+    assert (record.sent, record.failed) == (3, 0)
+    assert record.undelivered() == []
+
+
+def test_people_sharing_an_address_are_pointed_out(
+    environment: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Allowed (a family mailbox), but a pasted address would leak somebody's result."""
+    environment.write_text(MINIMAL_YAML.replace("bob@", "Alice@"), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger=PACKAGE_LOGGER):
+        assert main(["--config", str(environment)]) == 0
+
+    assert any("Alice and Bob share one email address" in r.getMessage() for r in caplog.records)
+
+
+def test_the_refusal_is_one_of_the_projects_errors(environment: Path) -> None:
+    """So the callers that handle InvisibleFriendError handle it too."""
+    app = InvisibleFriendApp(environment)
+    with patch("smtplib.SMTP_SSL"):
+        app.run(send=True)
+
+        with pytest.raises(AlreadySentError):
+            app.run(send=True)

@@ -240,6 +240,13 @@ class GuiController:
         self.set_active(name, active)
         return active
 
+    def shares_address_with(self, name: str) -> list[str]:
+        """Who else taking part gets their email at this person's address."""
+        for group in self.data.event.shared_addresses():
+            if name in group:
+                return [other for other in group if other != name]
+        return []
+
     def _index_of(self, name: str) -> int:
         for index, person in enumerate(self.data.participants):
             if person.name == name:
@@ -508,7 +515,6 @@ class GuiController:
         self._changed()
         app = self._app()
         assignments = self._draw(app)
-        app.save_assignments(assignments)
         sent, failed, record = app.deliver(assignments, progress)
         self.test_draw = None
         return SendResult(sent, failed, record)
@@ -519,8 +525,7 @@ class GuiController:
 
     def current_draw(self) -> DrawRecord | None:
         """The last draw sent for the coming exchange, if any: last year's does not count."""
-        since = self.data.gift.last_exchange(self._clock().date())
-        return next((r for r in self.history_records() if r.created.date() > since), None)
+        return self.history.current(self.data.gift)
 
     def days_left(self) -> int:
         """Days until the open event's exchange: 0 is today."""
@@ -534,15 +539,19 @@ class GuiController:
     def draw_steps(self) -> list[Step]:
         """What to do before sending, in order, and how each step stands."""
         event = self.data.event
+        # Sharing an address is allowed (a family with one mailbox), so it is
+        # pointed out without holding anything up.
+        shared = event.shared_addresses()
         steps = [
             Step(
                 "people",
                 "done",
-                "gui.step_people_done",
+                "gui.step_people_shared" if shared else "gui.step_people_done",
                 {
                     "active": len(event.players),
                     "count": len(event.participants),
                     "restrictions": len(event.restrictions),
+                    "names": "; ".join(", ".join(group) for group in shared),
                 },
             )
             if len(event.players) >= 2
@@ -771,7 +780,6 @@ class GuiController:
         FileHandler.write_text_atomically(
             self.paths.config_dir / WINDOW_STATE,
             json.dumps(state, indent=2, ensure_ascii=False) + "\n",
-            private=True,  # the test emails' addresses
         )
 
     def tutorial_pending(self) -> bool:

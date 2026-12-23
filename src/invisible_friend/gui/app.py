@@ -172,8 +172,12 @@ class SantaApp:
         return lambda: self.show(view)
 
     def show(self, view: str) -> None:
-        """Switch to one of the VIEWS (ignored while an email job runs)."""
-        if self.busy and view != self.view:
+        """Switch to one of the VIEWS (ignored while an email job runs).
+
+        The view on screen is not rebuilt either: its buttons would come back
+        enabled, and a second delivery could start on top of the first.
+        """
+        if self.busy:
             return
         self.view = view
         self.refresh_header()
@@ -438,7 +442,7 @@ class SantaApp:
         self.people_tree.bind("<ButtonRelease-1>", self._people_click)
         self.people_tree.bind("<space>", lambda _event: self.toggle_person())
         self.people_tree.bind("<Delete>", lambda _event: self.remove_person())
-        self.status = label(parent, "", self.fonts, "small", "green_text")
+        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
         self.status.pack(fill="x", pady=(SPACING["sm"], 0))
 
     def _person_row(self, index: int) -> tuple[str, str, str, str]:
@@ -494,13 +498,21 @@ class SantaApp:
         # Updated in place rather than rebuilt: the list keeps its scroll and selection.
         self.people_tree.item(str(index), values=self._person_row(index))
         self._count_people()
-        self.say(self.t("gui.saved"))
+        self.say_person_saved(self.controller.data.participants[index].name)
+
+    def say_person_saved(self, name: str) -> None:
+        """Confirm the edit, and point out an address somebody else has too."""
+        others = self.controller.shares_address_with(name)
+        if others:
+            self.say(self.t("gui.saved_shared", name=name, others=", ".join(others)), ok=False)
+        else:
+            self.say(self.t("gui.saved"))
 
     def add_person(self) -> PersonDialog:
         def submit(name: str, email: str, active: bool) -> None:
-            self.controller.add_person(name, email, active)
+            person = self.controller.add_person(name, email, active)
             self.refresh()
-            self.say(self.t("gui.saved"))
+            self.say_person_saved(person.name)
 
         return PersonDialog(self.root, self.fonts, self.catalog, submit)
 
@@ -512,9 +524,9 @@ class SantaApp:
         person = self.controller.data.participants[index]
 
         def submit(name: str, email: str, active: bool) -> None:
-            self.controller.update_person(person.name, name, email, active)
+            edited = self.controller.update_person(person.name, name, email, active)
             self.refresh()
-            self.say(self.t("gui.saved"))
+            self.say_person_saved(edited.name)
 
         return PersonDialog(
             self.root, self.fonts, self.catalog, submit, person.name, person.email, person.active
@@ -1186,7 +1198,9 @@ class SantaApp:
         self.root.configure(cursor="watch" if busy else "")
 
     def run_in_background(self, kind: str, work: Callable[[], object]) -> None:
-        """Run network work on a thread; its result comes back through the queue."""
+        """Run network work on a thread, one at a time; its result comes back by the queue."""
+        if self.busy:
+            return
         self.set_busy(True)
 
         def worker() -> None:

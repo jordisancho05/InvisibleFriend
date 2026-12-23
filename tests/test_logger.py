@@ -6,6 +6,8 @@ its handlers are pinned here rather than left to chance.
 
 import importlib
 import logging
+import os
+import stat
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -111,3 +113,11 @@ def test_importing_the_module_creates_no_log_directory(
     importlib.reload(logger_module)
 
     assert not (tmp_path / "logs").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
+def test_the_log_folder_is_its_owners_only(tmp_path: Path) -> None:
+    """With --debug the log holds the draw: no other account may read it."""
+    configure_logging(debug=True, log_dir=tmp_path / "logs", console=False)
+
+    assert stat.S_IMODE((tmp_path / "logs").stat().st_mode) == 0o700

@@ -19,7 +19,7 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   `invisible-friend`. `INVISIBLE_FRIEND_HOME` replaces all three with `config/`, `data/`, `logs/`.
   Resolving creates nothing. `migrate_legacy_files(paths, project_dir)` copies a checkout's
   `config/settings.yaml` and `.env` into the app folder once — never moving, never overwriting —
-  and `restrict_to_owner()` makes the `.env` 0600 on POSIX.
+  and `restrict_to_owner()` makes a file 0600 on POSIX (everything `FileHandler` writes, too).
 - `config.py` — `Config(config_path, env_path, event)` (paths default to the app folder). Loads
   the `.env` with `load_dotenv` (variables already set win), parses the YAML into `ConfigData` and
   validates it at load time. The file holds an `events` list (each `id`, `name`, `participants`,
@@ -40,12 +40,13 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   name only**; `active=False` keeps them listed but out of the draw), `Assignment`, `GiftDetails`
   (frozen; 24/12, 30 € minimum and no maximum by default; rejects an impossible date — 29 February
   allowed — a minimum below 1 and max < min), `EventData` (id, name, participants, restrictions,
-  gift; `players` = the active people), `ConfigData` (events, `active_event`, and the shared
+  gift; `players` = the active people, `shared_addresses()` = the players who get their email at one
+  same address), `ConfigData` (events, `active_event`, and the shared
   `max_attempts`, SMTP and `language`; `event` plus `participants` / `restrictions` / `gift`
   read and write the open event), `slugify()` / `unique_id()` (ids that name folders:
   `EVENT_ID_PATTERN`) and `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError`, `ValidationError`,
-  `AssignmentError`.
+  `AssignmentError`, `AlreadySentError`.
 - `validators.py` — `PairValidator`: restrictions as a `set[frozenset[str]]` (bidirectional);
   `is_valid_pair()`, `validate_cycle()` (every `i → i+1` edge, wrap-around included).
 - `services/secret_santa.py` — `generate_assignments()`: shuffle with `SystemRandom`, build the cycle
@@ -74,23 +75,26 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   `YYYY-MM-DD_HH-MM-SS[-n].json`, with the assignment, counts, language, `GiftDetails` and a
   `Delivery(email, delivered, when)` per giver; `update_deliveries()` merges one
   outcome (or a resend) and recounts; `undelivered()` lists who is still waiting;
+  `current(gift)` is the draw already sent for the coming exchange, if any;
   `records()` reads them newest first (skipping damaged files); `prune()` deletes the ones older
   than one calendar year and `clear()` all of them (an event was deleted; the folder goes once
   empty). `prune_all(root, clock)` prunes the root and every event folder under it. Only files
   matching its own name pattern are touched.
 - `utils/logger.py` — `get_logger(name)` per module; `configure_logging(debug, log_dir, console)`
   attaches a UTF-8 console handler (unless `console=False`, the window's choice) and a rotating
-  `invisible_friend.log` in the app log folder, both at INFO or DEBUG. Importing configures nothing.
+  `invisible_friend.log` in the app log folder (0700), both at INFO or DEBUG. Importing configures nothing.
 - `utils/file_handler.py` — `save_json` / `load_json` / `save_assignments` (UTF-8,
-  `ensure_ascii=False`) and `write_text_atomically(path, text, private)` (temp file + `os.replace`).
+  `ensure_ascii=False`) and `write_text_atomically(path, text)` (owner-only temp file + `os.replace`,
+  tried again `REPLACE_ATTEMPTS` times while another program holds the file).
 
 ## Entry points
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event)` wires `Config` → `PairValidator`
-  → `SecretSantaService` → `DrawHistory` (the event's folder) and draws the event's `players`. `run(send, output_path, hide_draw)`: generate → print
-  (skipped under `hide_draw`) → save JSON → simulate, or `deliver()` for real. `deliver(assignments,
-  progress)` archives the draw once signed in and before the first email, then notes each outcome as
-  it happens, so a delivery cut short can be resent — shared with the window.
-  `parse_args()`: `--send`, `--debug` | `--hide-draw` (mutually exclusive), `--config`, `--event`,
+  → `SecretSantaService` → `DrawHistory` (the event's folder) and draws the event's `players`. `run(send, output_path, hide_draw, again)`: refuse a
+  second draw for the same exchange (`AlreadySentError`, unless `again`) → generate → print (skipped
+  under `hide_draw`) → save JSON and simulate, or `deliver()` for real. `deliver(assignments, progress,
+  output_path)` saves the JSON and archives the draw once signed in and before the first email, then
+  notes each outcome as it happens (always all of them so far, so a failed write is made up for), so a delivery cut short can be resent — shared with the window.
+  `parse_args()`: `--send`, `--again` (only with it), `--debug` | `--hide-draw` (mutually exclusive), `--config`, `--event`,
   `--output` (defaults: the app folder's files, `draws/<event>.json`), `--version`. `main()`
   configures logging, adopts legacy files, prunes every history and runs; it returns 0, or 1 after a controlled failure.
 - `gui/controller.py` — `GuiController(paths, clock)`: loads the settings (a broken file is copied
@@ -105,7 +109,8 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   current address first) and `resend()` (same assignment, the draw's gift and language, current
   address), and keeps `window.json` (tutorial seen; `address_checks()`: how the last test email to each
   address went, for 90 days). `draw_steps()` says how each step of the Draw view stands,
-  `current_draw()` finds the draw already sent for the coming exchange and `days_left()` counts to it.
+  `current_draw()` finds the draw already sent for the coming exchange, `shares_address_with()` who
+  else gets their email at somebody's address, and `days_left()` counts to it.
   Any edit that changes who can draw whom clears the test draw (`_draw_changed()`). Errors the user can fix are `InputError(key)`.
   No Tk anywhere.
 - `gui/app.py` — `SantaApp`: header, sidebar with the open-event chooser, one view at a time

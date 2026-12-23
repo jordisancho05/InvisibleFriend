@@ -42,6 +42,8 @@
   service. The service handles transport only.
 - A resend reuses the archived assignment; anything that redraws for a resend is a blocker.
 - A draw is archived before its first email; an email with no record behind it is a blocker.
+- A second draw for the same exchange needs an explicit yes (`--again`, or the window's second
+  confirmation), and nothing can start while a delivery runs.
 - A participant without an email is a logged warning plus a failure count — it must not raise or
   abort the rest of the batch.
 - SMTP failures surface as `EmailError`, never as a raw `smtplib` exception escaping the service.
@@ -75,7 +77,7 @@
   A test that reads a real `.env`, settings or app folder is a blocker — it passes on your machine
   and fails everywhere else (or, worse, emails real people).
 - Window logic is tested through `GuiController` without Tk; Tk smoke tests must skip where Tk
-  cannot start (CI has no display).
+  cannot start (the CI's Linux jobs), and fail instead under `REQUIRE_TK` (its Windows job).
 - Assignment tests assert **invariants over many runs**, never one hard-coded expected mapping: the
   shuffle is random and such a test is flaky by construction.
 - Changed behavior comes with a test that would have failed before. Fixtures use fake names.

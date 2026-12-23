@@ -54,7 +54,8 @@
 1. Logic first: a `GuiController` method (no Tk), raising `InputError("errors.key")` for user
    mistakes, saving through `_changed()`. Network work must be callable from a worker thread.
 2. Then `gui/app.py`: a button/view that calls it — through `run_in_background()` for network work,
-   with a `ConfirmDialog` before anything that emails people.
+   with a `ConfirmDialog` before anything that emails people. One job at a time: while `busy`, no view
+   is rebuilt, so its disabled buttons stay disabled.
 3. Texts in both catalogues; colours/fonts from `gui/theme.py` (a new text/background pair goes into
    `TEXT_PAIRS`).
 4. Test: `tests/test_gui_controller.py` for the behaviour (SMTP patched); a smoke check in
@@ -67,7 +68,8 @@
 2. Document it in the README's flag table.
 3. Test: `tests/test_main.py` → `parse_args([...])` yields the expected value **and** the flag
    changes the branch taken; no SMTP, no real config file.
-- Gotcha: real sending stays explicit and opt-in — never add a flag whose *absence* sends.
+- Gotcha: real sending stays explicit and opt-in — never add a flag whose *absence* sends, nor one
+  that sends a second draw for the same exchange without `--again`.
 - Gotcha: anything that prints the draw must honour `--hide-draw`; a flag that echoes it joins
   `--debug` in the mutually exclusive group.
 

@@ -50,11 +50,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2       # this commit + its parent, to diff the version
+          fetch-depth: 0       # the whole history, to read the version before this push
 
       - name: Detect version bump
         id: check
         shell: bash
+        env:
+          # master as it was before this push, however many commits the push brought.
+          BEFORE: ${{ github.event.before }}
         run: |
           read_version() {
             python -c "import tomllib,sys;print(tomllib.loads(sys.stdin.read())['project']['version'])"
@@ -79,14 +82,18 @@ jobs:
           fi
 
           # Otherwise release only when this push actually changed the version.
-          if git show "HEAD~1:pyproject.toml" > /tmp/previous.toml 2>/dev/null; then
-            PREVIOUS=$(cat /tmp/previous.toml | read_version)
-            echo "Previous version: $PREVIOUS"
-            if [ "$CURRENT" = "$PREVIOUS" ]; then
-              echo "Version unchanged — skipping the release."
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          if ! git show "$BEFORE:pyproject.toml" > /tmp/previous.toml 2>/dev/null; then
+            # After a force push, for example. Never publish on a guess.
+            echo "::notice::The version before this push is unknown - run this workflow by hand to release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PREVIOUS=$(cat /tmp/previous.toml | read_version)
+          echo "Previous version: $PREVIOUS"
+          if [ "$CURRENT" = "$PREVIOUS" ]; then
+            echo "Version unchanged — skipping the release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           echo "Version bumped to $CURRENT — releasing."
@@ -117,6 +124,8 @@ jobs:
         run: ruff check .
 
       - name: Run tests before releasing
+        env:
+          REQUIRE_TK: "1"      # the window's tests must run, not skip themselves
         run: pytest -q
 
       # The executable's icon is optional and must be a .ico (PyInstaller rejects .png on

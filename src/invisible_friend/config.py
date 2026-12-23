@@ -491,7 +491,7 @@ def write_credentials(env_path: Path, sender: str, password: str) -> None:
     values["MAILSENDER"] = sender
     values["PASSWORD"] = password
     body = "".join(f"{key}={_quote_env(value)}\n" for key, value in values.items())
-    FileHandler.write_text_atomically(env_path, _ENV_HEADER + body, private=True)
+    FileHandler.write_text_atomically(env_path, _ENV_HEADER + body)
 
     os.environ["MAILSENDER"] = sender
     os.environ["PASSWORD"] = password

@@ -32,7 +32,8 @@ defines **how the tests themselves are written**.
 - **Templates** (`templates/email_template.py`) → pure string assertions: the rendered body contains
   the recipient's name and their assigned person, in each language (copy from `locales/*.json`).
 - **The window** (`gui/`) → behaviour through `GuiController` with SMTP patched and no Tk
-  (`tests/test_gui_controller.py`); Tk smoke tests skip themselves without a display.
+  (`tests/test_gui_controller.py`); Tk smoke tests skip themselves without a display
+  (the CI runs them on Windows).
 - **Config** (`config.py`) → write a temp YAML with `tmp_path` and point `Config` at it; assert
   parsed values and defaults, and that a missing file / malformed YAML raises `ConfigError`. Secrets
   via `monkeypatch.setenv` / `delenv` (`MAILSENDER`, `PASSWORD`) → missing raises `ConfigError`.

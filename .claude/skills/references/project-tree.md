@@ -7,7 +7,7 @@
 ```text
 Pinvisiblefriend/
 ├── pyproject.toml            # Metadata + version (SemVer) + deps/extras (dev, build) + tool config
-├── main.py                   # CLI launcher: `python main.py [--send] [--debug | --hide-draw] [--config P] [--event E] [--output P]`
+├── main.py                   # CLI launcher: `python main.py [--send [--again]] [--debug | --hide-draw] [--config P] [--event E] [--output P]`
 ├── gui.py                    # Window launcher: `python gui.py` (`pythonw gui.py`: no console)
 ├── build-local.ps1 / .bat / .sh  # Lint + tests, then PyInstaller one-file .exe + one-dir .zip
 ├── CHANGELOG.md              # Keep a Changelog format
@@ -65,7 +65,7 @@ Pinvisiblefriend/
 ├── .github/
 │   ├── copilot-instructions.md
 │   └── workflows/
-│       ├── ci.yml            # Lint, format, types, tests on 3.11-3.13
+│       ├── ci.yml            # Lint, format, types, tests on 3.11-3.13 (Linux) and 3.12 (Windows: the window's too)
 │       └── release.yml       # On a version bump: build the .exe/.zip and publish a Release
 ├── .plan/                    # Plans (planner→implementer)
 ├── .venv/                    # Virtual environment — gitignored

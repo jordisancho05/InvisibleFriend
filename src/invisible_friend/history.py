@@ -180,6 +180,11 @@ class DrawHistory:
                 logger.warning("Skipping unreadable history record %s", path.name)
         return found
 
+    def current(self, gift: GiftDetails) -> DrawRecord | None:
+        """The last draw sent for the coming exchange, if any: last year's does not count."""
+        since = gift.last_exchange(self._clock().date())
+        return next((record for record in self.records() if record.created.date() > since), None)
+
     def prune(self) -> list[Path]:
         """
         Delete the records made more than a year ago.

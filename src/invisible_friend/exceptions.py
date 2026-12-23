@@ -47,3 +47,9 @@ class ImpossibleDrawError(AssignmentError):
     """The restrictions leave no valid draw at all: proven, not just not found."""
 
     pass
+
+
+class AlreadySentError(InvisibleFriendError):
+    """This exchange's draw already went out: a second one would contradict it."""
+
+    pass

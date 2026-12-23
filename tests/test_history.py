@@ -222,3 +222,21 @@ def test_a_delivery_cut_short_says_who_is_still_waiting(tmp_path: Path) -> None:
     reread = history.records()[0]
     assert reread.undelivered() == ["Bob", "Charlie"]
     assert (reread.sent, reread.failed) == (1, 1), "never tried is not the same as failed"
+
+
+def test_the_current_draw_is_the_last_one_since_the_exchange(tmp_path: Path) -> None:
+    """Last year's draw does not count, and this year's stops counting once it is over."""
+    clock = Clock(datetime(2025, 12, 20))
+    history = DrawHistory(tmp_path, clock)
+    gift = GiftDetails(exchange_day=24, exchange_month=12)
+    history.archive(DRAW, language="es")
+
+    clock.moment = datetime(2026, 12, 10)
+    assert history.current(gift) is None
+
+    sent = history.archive(DRAW, language="es")
+    clock.moment = datetime(2026, 12, 24, 23)
+    assert history.current(gift) == sent
+
+    clock.moment = datetime(2026, 12, 25)
+    assert history.current(gift) is None

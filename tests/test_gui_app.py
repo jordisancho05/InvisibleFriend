@@ -1,12 +1,16 @@
 """Smoke tests for the Tk window itself.
 
-They need a display: on a headless machine (the CI runner) Tk cannot start and
-the whole module is skipped. Dialogs are built but never shown, and nothing here
-opens a network connection (every send is patched at `smtplib.SMTP_SSL`).
+They need a display: on a headless machine (the CI's Linux runners) Tk cannot
+start and the whole module is skipped. Where it must start (the CI's Windows
+runner, the release) REQUIRE_TK turns that skip into a failure. Dialogs are built
+but never shown, and nothing here opens a network connection (every send is
+patched at `smtplib.SMTP_SSL`).
 """
 
 import contextlib
+import os
 import smtplib
+import threading
 import time
 import tkinter as tk
 from collections.abc import Iterator
@@ -45,6 +49,8 @@ def shared_root() -> Iterator[tk.Tk]:
             continue
         break
     else:
+        if os.environ.get("REQUIRE_TK"):
+            pytest.fail(f"Tk must start here (REQUIRE_TK) and did not: {error}")
         pytest.skip(f"Tk not available here: {error}")
     window.withdraw()
     yield window
@@ -478,3 +484,38 @@ def test_the_window_grows_with_the_display_but_fits_in_it(
     assert window_size(root, 1060, 720) == (1060, 720)
     monkeypatch.setattr(root, "winfo_fpixels", lambda _distance: 144.0)
     assert window_size(root, 1060, 720) == (1590, 945)
+
+
+def test_nothing_else_can_start_during_a_delivery(app: SantaApp) -> None:
+    """A click on the open section used to rebuild it with its buttons alive again."""
+    app.controller.save_sender("sender@gmail.com", "app-password")
+    app.show("draw")
+    release = threading.Event()
+    app.run_in_background("checked", release.wait)
+    buttons, progress = app.action_buttons, app.progress
+
+    app.nav["draw"]._command()
+    app.run_in_background("checked", lambda: pytest.fail("a second job started"))
+
+    assert app.action_buttons is buttons, "the view was not rebuilt"
+    assert app.progress is progress
+    assert not any(button.enabled for button in app.action_buttons)
+
+    release.set()
+    _finish_job(app)
+    assert all(button.enabled for button in app.action_buttons)
+
+
+def test_saving_somebody_elses_address_is_pointed_out(app: SantaApp) -> None:
+    """Saved all the same, with a warning under the list instead of the usual tick."""
+    app.show("people")
+    dialog = app.add_person()
+    dialog.name.set("Diana")
+    dialog.email.set("alice@example.com")
+
+    dialog.submit()
+
+    assert app.status is not None
+    expected = app.t("gui.saved_shared", name="Diana", others="Alice")
+    assert app.status.cget("text") == expected
+    assert len(app.controller.data.participants) == len(PEOPLE) + 1

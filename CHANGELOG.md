@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted (kept for 90 days in `window.json`, by address, and only for the addresses in use).
 - The window's banner names the open event and counts the days to the exchange, empty lists say what
   to do next, and the window grows with the display's scaling (125 %, 150 %...).
+- **`--again` flag**: `--send` now works once per exchange. A second run stops without drawing
+  anything, because it would give everybody a different person; `--again` starts over on purpose.
+- **Shared addresses**: two people taking part with the same email are pointed out in Participants, in
+  the Draw section and on the command line. It is allowed, but whoever reads it sees both results.
 - **Spanish and English**: `app.language` (`es` by default) picks the language of the window and of
   the emails; all user-facing text lives in `locales/es.json` and `locales/en.json`.
 - **Per-user app folders** (`paths.py`): settings, `.env`, draws, history and logs live in
@@ -79,7 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Connection problems are told apart and never hang.** The SMTP connection has a timeout; no network
   (`ServerUnreachableError`) and a refused account (`LoginRejectedError`) have their own message in
   the window. An app password pasted with non-breaking spaces is accepted.
-- JSON files (the draws, the history) are written atomically, like the settings.
+- JSON files (the draws, the history) are written atomically, like the settings, and on macOS and
+  Linux only their owner can read them.
+- A file that another program holds for an instant (an antivirus) no longer costs the history
+  somebody's result: the write is tried again, and what one missed goes in with the next.
+- A delivery that never reaches the server no longer replaces `draws/<event>.json` with a draw nobody
+  received.
 - **The order of the delivery log gave the draw away.** Givers were emailed — and logged as
   `Email sent to X` — in cycle order, where each giver's receiver is simply the next name, so the
   INFO log (and the console under `--hide-draw`) revealed the whole draw. The draw is now returned,

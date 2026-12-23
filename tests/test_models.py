@@ -277,3 +277,19 @@ def test_an_exchange_on_the_leap_day_exists_every_year() -> None:
 
     assert gift.next_exchange(date(2027, 1, 1)) == date(2027, 2, 28)
     assert gift.next_exchange(date(2028, 1, 1)) == date(2028, 2, 29)
+
+
+def test_players_with_one_address_are_grouped() -> None:
+    """Whatever the case of the letters, and only among those who get an email."""
+    event = EventData(
+        "navidad",
+        "Navidad",
+        [
+            Person("Alice", "home@example.com"),
+            Person("Bob", "bob@example.com"),
+            Person("Charlie", "Home@Example.com"),
+            Person("Diana", "bob@example.com", active=False),
+        ],
+    )
+
+    assert event.shared_addresses() == [["Alice", "Charlie"]]

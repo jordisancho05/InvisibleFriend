@@ -40,6 +40,7 @@ python main.py                    # generate → print → save JSON → SIMULAT
 python main.py --send             # actually send (and archive the draw)
 python main.py --debug            # also record the draw itself in the log file
 python main.py --send --hide-draw # send without printing who got whom
+python main.py --send --again     # a second, different draw for the same exchange
 python main.py --event Reyes      # another event than the one last opened
 pytest                            # test suite (no network, no SMTP)
 ruff check . ; mypy src           # lint + types
@@ -52,10 +53,10 @@ ruff check . ; mypy src           # lint + types
   `language`; a legacy single-event file still loads);
   `save_settings()` / `write_credentials()`; anything malformed → `ConfigError`.
 - `models.py` — `Person` (equality/hash **by name**, `active`), `Assignment`, `GiftDetails`,
-  `EventData` (`players`), `ConfigData`,
+  `EventData` (`players`, `shared_addresses()`), `ConfigData`,
   `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` + `ConfigError` / `EmailError` / `ValidationError` /
-  `AssignmentError` and their subclasses.
+  `AssignmentError` and their subclasses, `AlreadySentError`.
 - `validators.py` — `PairValidator`: symmetric restrictions, `validate_cycle()` (wrap-around too).
 - `services/secret_santa.py` — shuffle + cycle up to `max_attempts`, then a bounded systematic
   search (`ImpossibleDrawError` only when proven); returned in the participants' order.
@@ -64,9 +65,10 @@ ruff check . ; mypy src           # lint + types
   session raises `ServerUnreachableError` / `LoginRejectedError`.
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
-  delivery, resend updates, pruned after a year.
-- `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic writes).
-- `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome) + CLI.
+  delivery, resend updates, `current(gift)`, pruned after a year.
+- `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes).
+- `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
+  a second draw for the same exchange needs `--again`) + CLI.
 - `gui/` — `controller.py` (all logic, no Tk), `app.py`, `dialogs.py`, `tour.py`, `widgets.py`,
   `theme.py`.
 
