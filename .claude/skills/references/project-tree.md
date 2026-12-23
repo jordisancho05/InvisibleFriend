@@ -6,53 +6,68 @@
 ## Directory tree
 ```text
 Pinvisiblefriend/
-├── pyproject.toml            # Metadata + version (SemVer) + deps + tool config (ruff, mypy, pytest)
-├── main.py                   # Thin launcher: `python main.py [--send] [--debug | --hide-draw] [--config P] [--output P]`
+├── pyproject.toml            # Metadata + version (SemVer) + deps/extras (dev, build) + tool config
+├── main.py                   # CLI launcher: `python main.py [--send [--again]] [--debug | --hide-draw] [--config P] [--event E] [--output P]`
+├── gui.py                    # Window launcher: `python gui.py` (`pythonw gui.py`: no console)
+├── build-local.ps1 / .bat / .sh  # Lint + tests, then PyInstaller one-file .exe + one-dir .zip
 ├── CHANGELOG.md              # Keep a Changelog format
-├── README.md                 # User-facing docs (Spanish)
+├── README.md                 # User-facing docs
 ├── CLAUDE.md                 # Agent guide; mirrored by .github/copilot-instructions.md
 ├── LICENSE / NOTICE.md       # MIT + third-party attributions
-├── .env                      # SECRETS (MAILSENDER / PASSWORD) — gitignored
-├── .env.example              # Template for .env
+├── .env.example              # Template for the app folder's .env
+├── assets/
+│   └── icon.ico              # Executable icon, drawn by scripts/make_icon.py
 ├── config/
-│   ├── settings.yaml         # PERSONAL DATA: participants + forbidden pairs — gitignored
-│   └── settings.example.yaml # Template with fake names
+│   └── settings.example.yaml # Template with fake names (the real one lives in the app folder)
 ├── src/
 │   └── invisible_friend/
 │       ├── __init__.py       # __version__ from installed metadata
-│       ├── __main__.py       # InvisibleFriendApp + parse_args() + main()
-│       ├── config.py         # Config: root .env + YAML → ConfigData
-│       ├── models.py         # Person / Assignment / ConfigData dataclasses
-│       ├── exceptions.py     # InvisibleFriendError + 4 subclasses
+│       ├── __main__.py       # InvisibleFriendApp (+ deliver) + parse_args() + main()
+│       ├── paths.py          # Per-OS app folders, INVISIBLE_FRIEND_HOME, legacy copy
+│       ├── config.py         # Config: app .env + YAML (events) → ConfigData; save_settings, write_credentials
+│       ├── models.py         # Person / Assignment / GiftDetails / EventData / ConfigData, slugify, is_valid_email
+│       ├── exceptions.py     # InvisibleFriendError and its subclasses
 │       ├── validators.py     # PairValidator (symmetric frozenset restrictions)
+│       ├── i18n.py           # Catalog: window + email texts, fallback to English
+│       ├── history.py        # DrawHistory: dated records per event, per-person delivery, yearly prune
+│       ├── locales/
+│       │   ├── es.json       # Spanish texts (default)
+│       │   └── en.json       # English texts
 │       ├── services/
-│       │   ├── secret_santa.py   # SecretSantaService: cyclic assignment + retries
-│       │   └── email_service.py  # EmailService: SMTP_SSL send + simulate mode
+│       │   ├── secret_santa.py   # SecretSantaService: cycle + retries, participants' order
+│       │   └── email_service.py  # EmailService: one SMTP session per batch, test emails, login check
 │       ├── templates/
-│       │   └── email_template.py # EmailTemplate: Spanish body (text + HTML)
+│       │   └── email_template.py # EmailTemplate: assignment and test emails from the catalogues
+│       ├── gui/
+│       │   ├── controller.py # GuiController: all the window's logic, no Tk
+│       │   ├── app.py        # SantaApp: header, sidebar, views, worker threads; main()
+│       │   ├── dialogs.py    # Person / restriction / event / recipients / confirm / message / text
+│       │   ├── tour.py       # Guided tour (Continue / Skip)
+│       │   ├── widgets.py    # FlatButton, NavItem, table, ChristmasHeader, window icon
+│       │   ├── theme.py      # Palette (WCAG-checked), fonts, ttk styles
+│       │   └── __main__.py   # python -m invisible_friend.gui
 │       └── utils/
-│           ├── logger.py         # get_logger() per module + configure_logging(debug=...)
-│           └── file_handler.py   # FileHandler: JSON save/load
+│           ├── logger.py         # get_logger() + configure_logging(debug, log_dir, console)
+│           └── file_handler.py   # FileHandler: JSON save/load, atomic writes
 ├── tests/
-│   ├── __init__.py
-│   ├── conftest.py           # Shared fixtures (fake participants, services)
-│   ├── test_config.py
-│   ├── test_email_service.py
-│   ├── test_email_template.py
-│   ├── test_file_handler.py
+│   ├── conftest.py           # Fixtures; autouse: INVISIBLE_FRIEND_HOME → temp folder
+│   ├── test_paths.py / test_history.py / test_i18n.py
+│   ├── test_config.py / test_models.py / test_validators.py / test_secret_santa.py
+│   ├── test_email_service.py / test_email_template.py / test_file_handler.py / test_logger.py
 │   ├── test_main.py          # Pins that the default run never sends email
-│   ├── test_models.py
-│   ├── test_secret_santa.py
-│   ├── test_validators.py
+│   ├── test_gui_controller.py  # The window's logic, no display needed
+│   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
+│   ├── test_gui_theme.py     # Every text/background pair clears WCAG AA (4.5:1)
 │   └── test_version.py
 ├── scripts/
-│   └── demo.py               # Demonstration script (not production code)
-├── output/                   # GENERATED: assignments.json — gitignored
-├── logs/                     # GENERATED: invisible_friend.log — gitignored
-├── .plan/                    # Plans (planner→implementer)
-│   └── <usecase>/<type>/<slug>.md   # usecase: assignment|email|config|general; type: feat|fix|refactor
+│   ├── demo.py               # Demonstration script (not production code)
+│   └── make_icon.py          # Draws assets/icon.ico with no third-party library
 ├── .github/
-│   └── copilot-instructions.md
+│   ├── copilot-instructions.md
+│   └── workflows/
+│       ├── ci.yml            # Lint, format, types, tests on 3.11-3.13 (Linux) and 3.12 (Windows: the window's too)
+│       └── release.yml       # On a version bump: build the .exe/.zip and publish a Release
+├── .plan/                    # Plans (planner→implementer)
 ├── .venv/                    # Virtual environment — gitignored
 └── .claude/skills/{caveman,planner,implementer,pr-review,references}/
 ```
@@ -60,13 +75,12 @@ Pinvisiblefriend/
 ## Notes
 - **Two names, one project**: the source package is `invisible_friend` (underscore, under `src/`);
   the distribution is `invisible-friend` (hyphen, in `pyproject.toml`). Don't mix them in imports.
-- `output/` and `logs/` are created at runtime (`file_handler.py` and `logger.py` respectively) and
-  are gitignored — they contain participants' real names.
-- `config/settings.yaml` and `.env` are gitignored; only the `*.example.*` files are versioned. When
-  a config key changes, update the example file too.
-- The suite covers every module (73 tests, ~97%); shared fixtures live in `tests/conftest.py` and use
-  fake participants only.
-- Three equivalent entry points: `python main.py`, `python -m invisible_friend` and the
-  `invisible-friend` console script. All default to **simulating** the email send.
+- **Runtime data lives outside the repo**, in the per-user app folders (`paths.py`): `settings.yaml`
+  and `.env` in the config folder; `draws/<event>.json`, `history/<event>/` and `logs/` in the
+  data/log folders. A checkout's legacy `config/settings.yaml`, `.env`, `output/` and `logs/` are gitignored
+  and copied into the app folder on the first run.
+- `build/`, `dist/` and `*.spec` (PyInstaller) are gitignored.
+- Entry points: `python main.py` / `python -m invisible_friend` / `invisible-friend` (CLI, simulates
+  by default) and `python gui.py` / `python -m invisible_friend.gui` / `invisible-friend-gui` (window).
 - The venv is `.venv/` (gitignored). Don't reintroduce broad ignore patterns like `[Ss]cripts` — they
   would silently hide `scripts/`.

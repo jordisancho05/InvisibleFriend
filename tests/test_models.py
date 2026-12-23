@@ -1,9 +1,20 @@
-"""Tests for the domain models: Person, Assignment and ConfigData."""
+"""Tests for the domain models: Person, Assignment, GiftDetails and ConfigData."""
+
+from datetime import date
 
 import pytest
 
 from invisible_friend.exceptions import ValidationError
-from invisible_friend.models import Assignment, ConfigData, Person
+from invisible_friend.models import (
+    Assignment,
+    ConfigData,
+    EventData,
+    GiftDetails,
+    Person,
+    is_valid_email,
+    slugify,
+    unique_id,
+)
 
 
 def test_valid_person_keeps_its_data() -> None:
@@ -134,3 +145,151 @@ def test_config_data_has_sensible_defaults() -> None:
     assert data.max_attempts == 100
     assert data.smtp_server == "smtp.gmail.com"
     assert data.smtp_port == 465
+    assert data.gift == GiftDetails()
+    assert data.language == "es"
+
+
+@pytest.mark.parametrize(
+    ("address", "valid"),
+    [("sender@gmail.com", True), ("no-at-sign", False), ("a@b.", False), ("x y@z.com", False)],
+)
+def test_is_valid_email_checks_the_shape(address: str, valid: bool) -> None:
+    """The same rule for participants and for the sender typed in the window."""
+    assert is_valid_email(address) is valid
+
+
+def test_gift_details_default_to_24_december_and_a_30_minimum() -> None:
+    """Without a gift section the email keeps the details it already had."""
+    gift = GiftDetails()
+
+    assert (gift.exchange_day, gift.exchange_month) == (24, 12)
+    assert gift.min_budget == 30
+    assert gift.max_budget is None
+
+
+@pytest.mark.parametrize(
+    ("day", "month"),
+    [(24, 0), (24, 13), (0, 12), (32, 12), (31, 4), (30, 2)],
+    ids=["month 0", "month 13", "day 0", "day 32", "31 April", "30 February"],
+)
+def test_gift_details_reject_a_date_that_does_not_exist(day: int, month: int) -> None:
+    """An impossible exchange date fails at load time, not in every inbox."""
+    with pytest.raises(ValidationError):
+        GiftDetails(exchange_day=day, exchange_month=month)
+
+
+def test_gift_details_accept_29_february() -> None:
+    """No year is configured, so a leap day is a valid exchange day."""
+    assert GiftDetails(exchange_day=29, exchange_month=2).exchange_day == 29
+
+
+def test_gift_details_reject_a_minimum_below_one() -> None:
+    """A minimum of zero would print a budget that means nothing."""
+    with pytest.raises(ValidationError, match="minimum"):
+        GiftDetails(min_budget=0)
+
+
+def test_gift_details_reject_a_maximum_below_the_minimum() -> None:
+    """A range upside down is a typo, not a budget."""
+    with pytest.raises(ValidationError, match="maximum"):
+        GiftDetails(min_budget=30, max_budget=20)
+
+
+def test_gift_details_accept_a_maximum_equal_to_the_minimum() -> None:
+    """Minimum == maximum is a fixed budget, a legitimate choice."""
+    assert GiftDetails(min_budget=30, max_budget=30).max_budget == 30
+
+
+@pytest.mark.parametrize(
+    ("name", "slug"),
+    [
+        ("Navidad 2026", "navidad-2026"),
+        ("Año Nuevo", "ano-nuevo"),
+        ("  Reyes!! ", "reyes"),
+        ("★", "event"),
+    ],
+)
+def test_slugify_makes_a_safe_ascii_id(name: str, slug: str) -> None:
+    """Event ids name folders: lowercase ASCII and dashes only."""
+    assert slugify(name) == slug
+
+
+def test_unique_id_never_reuses_an_id() -> None:
+    """A second event called Reyes gets reyes-2."""
+    assert unique_id("Reyes", ["reyes", "reyes-2"]) == "reyes-3"
+
+
+def test_a_person_takes_part_unless_told_otherwise() -> None:
+    """New participants are in the draw by default."""
+    assert Person("Alice", "alice@example.com").active
+
+
+def test_an_event_draws_only_the_people_taking_part() -> None:
+    """Someone sitting this one out stays listed but is not a player."""
+    event = EventData(
+        "navidad",
+        "Navidad",
+        participants=[
+            Person("Alice", "alice@example.com"),
+            Person("Bob", "bob@example.com", active=False),
+        ],
+    )
+
+    assert [p.name for p in event.players] == ["Alice"]
+
+
+def test_config_data_starts_with_one_event_named_in_its_language() -> None:
+    """A fresh install has one event, Navidad in Spanish and Christmas in English."""
+    assert [e.name for e in ConfigData().events] == ["Navidad"]
+    assert [e.name for e in ConfigData(language="en").events] == ["Christmas"]
+
+
+def test_the_participants_shortcut_reads_and_writes_the_open_event() -> None:
+    """data.participants is the open event's list, so the rest of the code is unchanged."""
+    data = ConfigData(events=[EventData("a", "A"), EventData("b", "B")], active_event="b")
+
+    data.participants = [Person("Alice", "alice@example.com")]
+
+    assert data.events[0].participants == []
+    assert [p.name for p in data.events[1].participants] == ["Alice"]
+
+
+@pytest.mark.parametrize(
+    ("today", "last", "following"),
+    [
+        (date(2026, 12, 22), date(2025, 12, 24), date(2026, 12, 24)),
+        (date(2026, 12, 24), date(2025, 12, 24), date(2026, 12, 24)),
+        (date(2026, 12, 25), date(2026, 12, 24), date(2027, 12, 24)),
+    ],
+    ids=["before", "the day itself", "after"],
+)
+def test_the_exchange_comes_round_every_year(today: date, last: date, following: date) -> None:
+    """No year is configured: the next one is worked out from today."""
+    gift = GiftDetails(exchange_day=24, exchange_month=12)
+
+    assert gift.last_exchange(today) == last
+    assert gift.next_exchange(today) == following
+
+
+def test_an_exchange_on_the_leap_day_exists_every_year() -> None:
+    """29 February becomes the 28th when the year has no 29th."""
+    gift = GiftDetails(exchange_day=29, exchange_month=2)
+
+    assert gift.next_exchange(date(2027, 1, 1)) == date(2027, 2, 28)
+    assert gift.next_exchange(date(2028, 1, 1)) == date(2028, 2, 29)
+
+
+def test_players_with_one_address_are_grouped() -> None:
+    """Whatever the case of the letters, and only among those who get an email."""
+    event = EventData(
+        "navidad",
+        "Navidad",
+        [
+            Person("Alice", "home@example.com"),
+            Person("Bob", "bob@example.com"),
+            Person("Charlie", "Home@Example.com"),
+            Person("Diana", "bob@example.com", active=False),
+        ],
+    )
+
+    assert event.shared_addresses() == [["Alice", "Charlie"]]

@@ -1,45 +1,92 @@
 # Invisible Friend application configuration
-# Copy this file to settings.yaml and fill it in with YOUR data:
-#   cp config/settings.example.yaml config/settings.yaml
+# The window (python gui.py) writes the real settings.yaml for you, in the app's
+# configuration folder: %APPDATA%\InvisibleFriend on Windows,
+# ~/Library/Application Support/InvisibleFriend on macOS, ~/.config/invisible-friend on Linux.
+# By hand, copy this file there as settings.yaml and fill it in with YOUR data.
 # settings.yaml is NOT versioned: it holds real names and emails.
 
-# Application settings
-# Only max_attempts is read; name/version/description are decorative and the
-# code ignores them (the real version lives in pyproject.toml).
+# Application settings, shared by every event.
+# name/version/description are decorative and the code ignores them (the real
+# version lives in pyproject.toml).
 app:
   name: Invisible Friend
   version: 1.0.0
   description: "Secret Santa assignment generator"
-  max_attempts: 100     # maximum attempts to find a valid cycle
+  language: es          # window and emails: es (Spanish, the default) or en (English)
+  max_attempts: 100     # shuffles to try before searching for a valid cycle step by step
+  active_event: navidad # the event drawn when the command line gets no --event
+                        # (the window saves here the one last opened)
 
-# SMTP settings for sending emails
+# SMTP settings for sending emails, shared by every event
 email:
   smtp_server: "smtp.gmail.com"
   smtp_port: 465
 
-# List of participants
-# ⚠️ IMPORTANT: the email is REQUIRED for every participant, and the names must
-# be UNIQUE — participants are identified by name, so a repeated one is
-# rejected on startup rather than silently dropping someone from the draw.
-participants:
-  - name: "Person 1"
-    email: "person1@example.com"
+# The events: each one is a separate Secret Santa (Christmas, Epiphany...) with
+# its own participants, restrictions, gift details and history.
+# `python main.py --event Reyes` draws another event than active_event.
+# A file with no `events` list but top-level participants / restrictions / gift
+# (the format before events existed) is still read, as one single event.
+events:
+  - id: navidad         # OPTIONAL: made from the name when missing. It names the
+                        # event's history folder, so keep it once a draw was sent
+    name: Navidad       # unique among the events (case-insensitive)
 
-  - name: "Person 2"
-    email: "person2@example.com"
+    # Gift details shown in every participant's email (amounts in whole euros).
+    # Leave a value empty, or delete its line, to use the default shown here.
+    # An impossible date, a maximum below the minimum or an unknown key is
+    # rejected on startup with a ConfigError.
+    gift:
+      exchange_day: 24    # day of the month the gifts are exchanged
+      exchange_month: 12  # month of the exchange, as a number (12 = December)
+      min_budget: 30      # minimum budget per gift
+      max_budget:         # OPTIONAL maximum, e.g. 50: with it the email gives the range
 
-  - name: "Person 3"
-    email: "person3@example.com"
+    # ⚠️ IMPORTANT: the email is REQUIRED for every participant, and the names
+    # must be UNIQUE within the event — participants are identified by name, so
+    # a repeated one is rejected on startup rather than silently dropping someone.
+    participants:
+      - name: "Person 1"
+        email: "person1@example.com"
 
-  - name: "Person 4"
-    email: "person4@example.com"
+      - name: "Person 2"
+        email: "person2@example.com"
 
-# Pairs that must NOT be assigned together.
-# Format: [Person1, Person2]. The restriction is bidirectional: it prevents
-# both the first giving to the second and the other way around.
-# ⚠️ The names must match EXACTLY those in the list above, spaces included.
-# A pair that is not exactly two names, or that names someone who is not a
-# participant, is rejected on startup with a ConfigError — it is never ignored.
-restrictions:
-  - ["Person 1", "Person 2"]
-  - ["Person 3", "Person 4"]
+      - name: "Person 3"
+        email: "person3@example.com"
+
+      - name: "Person 4"
+        email: "person4@example.com"
+
+      - name: "Person 5"
+        email: "person5@example.com"
+        active: false     # OPTIONAL: false keeps them listed (and their restrictions)
+                          # but out of this draw and its emails; true by default
+
+    # Pairs that must NOT be assigned together.
+    # Format: [Person1, Person2]. The restriction is bidirectional: it prevents
+    # both the first giving to the second and the other way around.
+    # ⚠️ The names must match EXACTLY those in the event's list, spaces included.
+    # A pair that is not exactly two names, or that names someone who is not a
+    # participant of the event, is rejected on startup — it is never ignored.
+    restrictions:
+      - ["Person 1", "Person 2"]
+      - ["Person 3", "Person 4"]
+
+  - id: reyes
+    name: Reyes
+    gift:
+      exchange_day: 6
+      exchange_month: 1
+      min_budget: 20
+      max_budget: 40
+    participants:
+      - name: "Person 1"
+        email: "person1@example.com"
+
+      - name: "Person 2"
+        email: "person2@example.com"
+
+      - name: "Person 5"
+        email: "person5@example.com"
+    restrictions: []

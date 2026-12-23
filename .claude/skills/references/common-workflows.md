@@ -5,64 +5,84 @@
 
 ## Add a YAML config key
 1. `config/settings.example.yaml` → add the key with a **fake/neutral** value and a comment.
-2. `config.py` → read it in `_parse_config()` with a sane default (`section.get('key', default)`),
-   store it in `ConfigData` (`models.py`) and expose it as a `@property`.
-3. Consumers read it from the `Config` object — never re-open the YAML or call `os.getenv` elsewhere.
-4. `README.md` → document the key in the configuration section.
-5. Test: `tests/test_config.py` → build a temp YAML with `tmp_path`, assert the default when absent
-   and the parsed value when present; a malformed YAML raises `ConfigError`.
-- Gotcha: don't touch `config/settings.yaml` (real data, gitignored). Work on the example file.
+2. `config.py` → read it with a sane default, validate it (bad value → `ConfigError`) and expose it
+   as a `@property`. Decide first whether it is **shared** (under `app:`/`email:`, read in
+   `_parse_config()`, stored in `ConfigData`) or **per event** (read in `_build_event()`, stored in
+   `EventData`, added to `_EVENT_KEYS` — unknown event keys are rejected — and to the legacy
+   single-event layout's `_SINGLE_EVENT_KEYS` if it belongs there too).
+3. `config.save_settings()` → write it back (`_event_document()` for a per-event key), or the
+   window's next autosave drops it. `GuiController.create_event(copy_from=...)` copies per-event data.
+4. Consumers read it from the `Config` object (or `GuiController.data`) — never re-open the YAML.
+5. If the window edits it: a `GuiController` method (validation → `InputError(key)`) + its view.
+6. `README.md` → document the key in the configuration table.
+7. Test: `tests/test_config.py` → default when absent, parsed value when present, malformed →
+   `ConfigError`, and the save/load round trip.
+- Gotcha: real settings live in the app folder; work on the example file and on `tmp_path` copies.
 
 ## Add a secret / environment variable
 1. `.env.example` → add the name with a placeholder value.
 2. `config.py` → expose it as a `@property` reading `os.getenv(...)` and raising `ConfigError` when
-   missing (the pattern of `email_sender` / `email_password`). Never a bare `os.getenv` in a service.
+   missing (the pattern of `email_sender` / `email_password`); `write_credentials()` if the window
+   sets it.
 3. Test: `tests/test_config.py` → `monkeypatch.setenv` for the happy path, `monkeypatch.delenv` +
    `pytest.raises(ConfigError)` for the missing one.
-- Gotcha: the secret goes in `.env` **only** — never in the YAML, in a test, or in a doc example.
+- Gotcha: the secret goes in the app folder's `.env` **only** — never in the YAML, a test or a doc.
 
 ## Change the assignment algorithm / add a restriction rule
 1. `validators.py` → the rule belongs in `PairValidator` (`is_valid_pair` for a pairwise rule,
    `validate_cycle` for a whole-cycle rule). Keep restrictions **symmetric** (`frozenset`).
-2. `services/secret_santa.py` → only touch it if the *search strategy* changes (shuffle + retry up to
-   `max_attempts`); the rule itself stays in the validator.
-3. Test: `tests/test_validators.py` for the rule (pure unit, both directions `A-B` / `B-A`), and
-   `tests/test_secret_santa.py` for the invariants over many runs (still a single cycle, no fixed
-   point, no forbidden pair). Never assert one concrete mapping — the shuffle is random.
+2. `services/secret_santa.py` → only touch it if the *search strategy* changes (shuffles up to
+   `max_attempts`, then the bounded `_search_cycle()`); the rule itself stays in the validator. Keep returning the mapping in the
+   participants' order.
+3. Test: `tests/test_validators.py` for the rule (both directions `A-B` / `B-A`), and
+   `tests/test_secret_santa.py` for the invariants over many runs. Never assert one concrete mapping.
 - Gotcha: a stricter rule can make the problem unsatisfiable; assert the `AssignmentError` path too.
+- Gotcha: anything that iterates givers in cycle order and shows or logs them leaks the draw.
 
-## Change the email content / template
-1. `templates/email_template.py` → `SUBJECT` and `render_body()` (plain text). Copy stays in
-   **Spanish** (the only Spanish in the code).
-2. `services/email_service.py` → only if the *sending* changes (headers, MIME parts, HTML alternative);
-   the wording never lives in the service.
-3. Test: `tests/test_email_service.py` (or `tests/test_email_template.py`) → assert the rendered
-   body contains the recipient's name and their assigned person, with **fake names**; the Spanish
-   copy assertions are the one place Spanish is expected in a test.
-- Gotcha: the email is plain text only. `render_html()` was removed as dead code, so adding an HTML
-  alternative means wiring `add_alternative(..., subtype="html")` in `email_service.py` too.
-- Gotcha: `render_body()` builds its lines by concatenation on purpose. A triple-quoted literal would
-  bake this file's indentation into the message the participants read.
+## Change a text (window or email) / add a language
+1. `src/invisible_friend/locales/es.json` **and** `en.json` → the same key, the same `{placeholders}`.
+   A new language is one more `<code>.json` with `meta.name` and every key.
+2. Code reads it with `Catalog(lang).text("section.key", **values)` (window: `self.t(...)`).
+   Email copy is assembled in `templates/email_template.py`; the exchange date and the budget come
+   from `GiftDetails`, not from the catalogue.
+3. Test: `tests/test_i18n.py` already fails on a key or placeholder missing from one catalogue; add
+   a rendering assertion in `tests/test_email_template.py` for email copy (fake names).
+- Gotcha: the Spanish email is pinned character for character by a test; change it deliberately.
+- Gotcha: Tk 8.6 cannot draw characters outside the BMP: no emoji in window texts (emails are fine).
+
+## Add something to the window
+1. Logic first: a `GuiController` method (no Tk), raising `InputError("errors.key")` for user
+   mistakes, saving through `_changed()`. Network work must be callable from a worker thread.
+2. Then `gui/app.py`: a button/view that calls it — through `run_in_background()` for network work,
+   with a `ConfirmDialog` before anything that emails people. One job at a time: while `busy`, no view
+   is rebuilt, so its disabled buttons stay disabled.
+3. Texts in both catalogues; colours/fonts from `gui/theme.py` (a new text/background pair goes into
+   `TEXT_PAIRS`).
+4. Test: `tests/test_gui_controller.py` for the behaviour (SMTP patched); a smoke check in
+   `tests/test_gui_app.py` if the widgets are non-trivial.
+- Gotcha: a result shown to the organiser goes behind a warning (`TextDialog(warning=...)`).
 
 ## Add a CLI flag
-1. `src/invisible_friend/__main__.py` → add the argument in `parse_args()` (next to `--send`,
-   `--config`, `--output`, `--version`) and thread it through `main()` into
-   `InvisibleFriendApp.run(...)`. The root `main.py` is a thin launcher and needs no
-   change.
+1. `src/invisible_friend/__main__.py` → add the argument in `parse_args()` and thread it through
+   `main()` into `InvisibleFriendApp.run(...)`. The root `main.py` is a thin launcher.
 2. Document it in the README's flag table.
-3. Test: `tests/test_main.py` → assert `parse_args([...])` yields the expected value **and** that the
-   flag changes the branch taken, monkeypatching the collaborators; no SMTP, no real config file.
-- Gotcha: real sending must stay explicit and opt-in. `send` / `simulate` default to not sending —
-  never flip that, and never add a flag whose *absence* sends.
-- Gotcha: anything that prints the draw must honour `--hide-draw`. A flag that would echo the draw
-  to the console (as `--debug` does through the console log handler) joins `--debug` in the mutually
-  exclusive group in `parse_args()`.
+3. Test: `tests/test_main.py` → `parse_args([...])` yields the expected value **and** the flag
+   changes the branch taken; no SMTP, no real config file.
+- Gotcha: real sending stays explicit and opt-in — never add a flag whose *absence* sends, nor one
+  that sends a second draw for the same exchange without `--again`.
+- Gotcha: anything that prints the draw must honour `--hide-draw`; a flag that echoes it joins
+  `--debug` in the mutually exclusive group.
+
+## Build or release the executable
+1. Locally: `.\build-local.ps1` (or `.bat` / `.sh`) after `pip install -e ".[dev,build]"`.
+2. A new data file the app reads at runtime needs an `--add-data` in **all four** places:
+   `build-local.ps1`, `build-local.bat`, `build-local.sh` and `.github/workflows/release.yml`.
+3. Release: bump the version (below) and merge to `master`; the workflow publishes it.
 
 ## Bump the version (SemVer)
 1. Decide the bump: **patch** (fix), **minor** (backward-compatible feat), **major** (breaking).
 2. `pyproject.toml` → `version = "X.Y.Z"` (single source of truth).
-3. `CHANGELOG.md` → move the `## [Unreleased]` entries under a new `## [X.Y.Z] - <date>` heading and
-   update the link refs at the bottom.
-4. `git tag vX.Y.Z` + `git push --follow-tags` — **only when the user asks**.
-- Gotcha: `config/settings.yaml` also carries an `app.version` field; it is decorative and unused by
-  the code. Don't treat it as a second source of truth.
+3. `CHANGELOG.md` → move the `## [Unreleased]` entries under a new `## [X.Y.Z] - <date>` heading.
+4. Merging that to `master` makes `release.yml` tag `vX.Y.Z` and publish the Release — **only when
+   the user asks** for a release.
+- Gotcha: `settings.yaml` also carries an `app.version` field; it is decorative and unused.

@@ -45,8 +45,10 @@
     type derives from `InvisibleFriendError`.
   - Keep the layering downward-only: `models`/`validators` never import a service; no service imports
     `main`.
-- **Never edit `config/settings.yaml`, `.env`, `output/` or `logs/`** — real personal data. Change the
-  `*.example.*` templates instead.
+- **Never edit the real settings, `.env`, draws or logs** — the app folders (`paths.py`:
+  `%APPDATA%` / `%LOCALAPPDATA%\InvisibleFriend`, `~/Library/...`, XDG) and a checkout's legacy
+  `config/settings.yaml`, `.env`, `output/`, `logs/` hold real personal data. Change the
+  `*.example.*` templates instead; to try the app, set `INVISIBLE_FRIEND_HOME` to a scratch folder.
 
 ## Scope
 - Implement **only** what the plan describes. If an ambiguity or uncovered requirement appears, **STOP

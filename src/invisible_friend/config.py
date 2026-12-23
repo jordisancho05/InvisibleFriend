@@ -1,47 +1,83 @@
-"""Centralized configuration manager."""
+"""Centralized configuration manager.
+
+The settings (``settings.yaml``) and the sender's credentials (``.env``) live in
+the app's configuration folder (see ``paths.py``). The command line reads them;
+the window reads them and writes them back with ``save_settings()`` and
+``write_credentials()``.
+"""
 
 import os
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 import yaml
-from dotenv import find_dotenv, load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
-from invisible_friend.exceptions import ConfigError
-from invisible_friend.models import ConfigData, Person
+from invisible_friend.exceptions import ConfigError, ValidationError
+from invisible_friend.i18n import DEFAULT_LANGUAGE, Catalog, available_languages
+from invisible_friend.models import (
+    EVENT_ID_PATTERN,
+    ConfigData,
+    EventData,
+    GiftDetails,
+    Person,
+    is_valid_email,
+    slugify,
+    unique_id,
+)
+from invisible_friend.paths import app_paths
+from invisible_friend.utils.file_handler import FileHandler
+
+# The keys of the `gift` section are exactly the fields of GiftDetails.
+_GIFT_KEYS = tuple(f.name for f in fields(GiftDetails))
+# What one event holds; the same keys at the top level make the single-event layout.
+_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift")
+_EVENT_KEYS = ("id", "name", *_SINGLE_EVENT_KEYS)
 
 
 class Config:
     """Manages the project configuration from YAML and environment variables."""
 
-    def __init__(self, config_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        env_path: Path | None = None,
+        event: str | None = None,
+    ) -> None:
         """
         Initialize the configuration.
 
         Args:
-            config_path: Path to the YAML configuration file
+            config_path: Path to the YAML configuration file (the app folder's by default)
+            env_path: Path to the .env with the credentials (the app folder's by default)
+            event: Name or id of the event to open; by default the one last opened
         """
-        self.config_path = config_path or Path("config/settings.yaml")
+        folders = app_paths()
+        self.config_path = config_path or folders.settings_file
+        self.env_path = env_path or folders.env_file
+        self._requested_event = event
         self._config: ConfigData = ConfigData()
         self._load_environment()
         self._load_config()
 
     def _load_environment(self) -> None:
-        """Load the secrets from the project's root .env file.
+        """Load the secrets from the .env in the app's configuration folder.
 
-        Searches upward from the current directory, so the app works both from
-        the root and from a subdirectory. Variables already present in the
-        environment take precedence and are not overwritten. A missing .env is
-        not an error: it just means the secrets must come from the environment.
+        Variables already present in the environment take precedence and are not
+        overwritten. A missing .env is not an error: it just means the secrets
+        must come from the environment.
         """
-        env_path = find_dotenv(usecwd=True)
-        if env_path:
-            load_dotenv(env_path)
+        if self.env_path.is_file():
+            load_dotenv(self.env_path)
 
     def _load_config(self) -> None:
         """Load the configuration from YAML."""
         if not self.config_path.exists():
-            raise ConfigError(f"Configuration file not found: {self.config_path}")
+            raise ConfigError(
+                f"Configuration file not found: {self.config_path}. Create it from the app "
+                "window (invisible-friend-gui) or copy config/settings.example.yaml there."
+            )
 
         try:
             with open(self.config_path, encoding="utf-8") as f:
@@ -64,26 +100,99 @@ class Config:
         self._config.max_attempts = self._as_int(
             app_config.get("max_attempts", 100), "app.max_attempts"
         )
+        self._config.language = self._parse_language(app_config.get("language"))
 
         # SMTP settings.
         email_config = data.get("email", {})
         self._config.smtp_server = str(email_config.get("smtp_server", "smtp.gmail.com"))
         self._config.smtp_port = self._as_int(email_config.get("smtp_port", 465), "email.smtp_port")
 
-        # Participants.
-        participants_data = data.get("participants", [])
-        if not isinstance(participants_data, list):
-            raise ConfigError("'participants' must be a list of entries")
-        self._config.participants = [
-            self._build_person(entry, position)
-            for position, entry in enumerate(participants_data, start=1)
-        ]
-        self._reject_duplicate_names(self._config.participants)
-
-        # Restrictions (forbidden pairs).
-        self._config.restrictions = self._parse_restrictions(
-            data.get("restrictions", []), self._config.participants
+        # Events. The single-draw layout (top-level participants / restrictions /
+        # gift) is read as one event, so a settings.yaml written before events
+        # existed keeps working; the next save writes it as `events`.
+        events_raw = data.get("events")
+        if events_raw is not None and any(key in data for key in _SINGLE_EVENT_KEYS):
+            raise ConfigError(
+                "Use either an 'events' list or top-level participants, restrictions and gift, "
+                "not both"
+            )
+        if events_raw is None:
+            name = Catalog(self._config.language).text("events.default_name")
+            events = [self._build_event(slugify(name), name, data, prefix="")]
+        else:
+            events = self._parse_events(events_raw)
+        self._config.events = events
+        self._config.active_event = self._pick_event(
+            events, app_config.get("active_event"), self._requested_event
         )
+
+    def _parse_events(self, raw: Any) -> list[EventData]:
+        """Validate the `events` list: unique names and ids, a valid body each."""
+        if not isinstance(raw, list) or not raw:
+            raise ConfigError("'events' must be a non-empty list of events")
+        events: list[EventData] = []
+        ids: set[str] = set()
+        names: set[str] = set()
+        for position, entry in enumerate(raw, start=1):
+            if not isinstance(entry, dict):
+                raise ConfigError(f"Event #{position} must be a section with a 'name'")
+            unknown = sorted(str(key) for key in entry if key not in _EVENT_KEYS)
+            if unknown:
+                raise ConfigError(f"Unknown key(s) in event #{position}: {', '.join(unknown)}")
+            name = " ".join(str(entry.get("name") or "").split())
+            if not name:
+                raise ConfigError(f"Event #{position} has no 'name'")
+            if name.casefold() in names:
+                raise ConfigError(f"Duplicate event name: {name!r}")
+            names.add(name.casefold())
+            raw_id = entry.get("id")
+            event_id = unique_id(name, ids) if raw_id in (None, "") else str(raw_id)
+            # The id names the event's history folder: nothing but a plain slug.
+            if not EVENT_ID_PATTERN.fullmatch(event_id):
+                raise ConfigError(
+                    f"Event {name!r}: 'id' must be lowercase letters, digits and dashes, "
+                    f"got {raw_id!r}"
+                )
+            if event_id in ids:
+                raise ConfigError(f"Duplicate event id: {event_id!r}")
+            ids.add(event_id)
+            events.append(self._build_event(event_id, name, entry, prefix=f"Event {name!r}: "))
+        return events
+
+    def _build_event(
+        self, event_id: str, name: str, section: dict[str, Any], prefix: str
+    ) -> EventData:
+        """One event's gift, participants and restrictions; errors say which event."""
+        try:
+            gift = self._build_gift(section.get("gift"))
+            participants_data = section.get("participants", [])
+            if not isinstance(participants_data, list):
+                raise ConfigError("'participants' must be a list of entries")
+            participants = [
+                self._build_person(entry, position)
+                for position, entry in enumerate(participants_data, start=1)
+            ]
+            self._reject_duplicate_names(participants)
+            restrictions = self._parse_restrictions(section.get("restrictions", []), participants)
+        except ConfigError as e:
+            if prefix:
+                raise ConfigError(f"{prefix}{e}") from e
+            raise
+        return EventData(event_id, name, participants, restrictions, gift)
+
+    @staticmethod
+    def _pick_event(events: list[EventData], saved: Any, requested: str | None) -> str:
+        """The event to open: the one asked for, else the one last opened, else the first."""
+        if requested:
+            wanted = requested.strip().casefold()
+            for event in events:
+                if wanted in (event.id, event.name.casefold()):
+                    return event.id
+            names = ", ".join(event.name for event in events)
+            raise ConfigError(f"No event called {requested!r}. Events: {names}")
+        if isinstance(saved, str) and saved in {event.id for event in events}:
+            return saved
+        return events[0].id
 
     @staticmethod
     def _as_int(value: Any, key: str) -> int:
@@ -96,6 +205,42 @@ class Config:
             raise ConfigError(f"'{key}' must be a whole number, got: {value!r}") from e
 
     @staticmethod
+    def _parse_language(raw: Any) -> str:
+        """The language of the window and of the email; Spanish when left out."""
+        if raw is None:
+            return DEFAULT_LANGUAGE
+        code = str(raw).strip().lower()
+        if code not in available_languages():
+            supported = ", ".join(available_languages())
+            raise ConfigError(f"'app.language' must be one of {supported}, got {raw!r}")
+        return code
+
+    @staticmethod
+    def _build_gift(raw: Any) -> GiftDetails:
+        """Build the gift details, falling back to the defaults for anything left out.
+
+        A key left empty counts as left out, so `max_budget:` with no value means
+        "no maximum". An unknown key is rejected rather than ignored: a typo such
+        as `max_budge` would otherwise drop the maximum from every email.
+        """
+        if raw is None:
+            return GiftDetails()
+        if not isinstance(raw, dict):
+            raise ConfigError(f"'gift' must be a section with the keys {', '.join(_GIFT_KEYS)}")
+        unknown = sorted(str(key) for key in raw if key not in _GIFT_KEYS)
+        if unknown:
+            raise ConfigError(f"Unknown key(s) in 'gift': {', '.join(unknown)}")
+        values = {
+            key: Config._as_int(raw[key], f"gift.{key}")
+            for key in _GIFT_KEYS
+            if raw.get(key) is not None
+        }
+        try:
+            return GiftDetails(**values)
+        except ValidationError as e:
+            raise ConfigError(f"Invalid 'gift' section: {e}") from e
+
+    @staticmethod
     def _build_person(entry: Any, position: int) -> Person:
         """Build a Person from a YAML entry, failing loudly on a missing name.
 
@@ -106,7 +251,13 @@ class Config:
             raise ConfigError(f"Participant #{position} must be an entry with a 'name'")
         if "name" not in entry:
             raise ConfigError(f"Participant #{position} has no 'name'")
-        return Person(name=entry["name"], email=entry.get("email", ""))
+        active = entry.get("active", True)
+        if not isinstance(active, bool):
+            raise ConfigError(f"Participant #{position}: 'active' must be true or false")
+        try:
+            return Person(name=entry["name"], email=entry.get("email", ""), active=active)
+        except ValidationError as e:
+            raise ConfigError(f"Participant #{position}: {e}") from e
 
     @staticmethod
     def _reject_duplicate_names(participants: list[Person]) -> None:
@@ -157,9 +308,24 @@ class Config:
         return restrictions
 
     @property
+    def event(self) -> EventData:
+        """Return the open event."""
+        return self._config.event
+
+    @property
+    def events(self) -> list[EventData]:
+        """Return every event."""
+        return self._config.events
+
+    @property
     def participants(self) -> list[Person]:
-        """Return the list of participants."""
+        """Return the open event's participants, taking part or not."""
         return self._config.participants
+
+    @property
+    def players(self) -> list[Person]:
+        """Return the open event's participants who take part: the draw uses these."""
+        return self._config.event.players
 
     @property
     def restrictions(self) -> list[list[str]]:
@@ -182,6 +348,21 @@ class Config:
         return self._config.smtp_port
 
     @property
+    def gift(self) -> GiftDetails:
+        """Return when the gifts are exchanged and their budget."""
+        return self._config.gift
+
+    @property
+    def language(self) -> str:
+        """Return the language code of the window and the email."""
+        return self._config.language
+
+    @property
+    def data(self) -> ConfigData:
+        """Return the parsed settings, which the window edits and saves back."""
+        return self._config
+
+    @property
     def email_sender(self) -> str:
         """Return the sender email from the environment."""
         email = os.getenv("MAILSENDER")
@@ -196,3 +377,121 @@ class Config:
         if not password:
             raise ConfigError("Environment variable PASSWORD not set")
         return password
+
+
+_SETTINGS_HEADER = (
+    "# Invisible Friend settings: participants, restrictions, gift details and language.\n"
+    "# Written by the app window and read by the command line. Every key is documented\n"
+    "# in config/settings.example.yaml in the project.\n"
+)
+
+_ENV_HEADER = "# Gmail account the Invisible Friend emails are sent from. Keep this file private.\n"
+
+
+class _SettingsDumper(yaml.SafeDumper):
+    """Block style everywhere except the restriction pairs, which read best inline."""
+
+
+class _Pair(list[str]):
+    """A restriction, dumped as ``[Alice, Bob]``."""
+
+
+def _represent_pair(dumper: yaml.SafeDumper, pair: _Pair) -> yaml.Node:
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", pair, flow_style=True)
+
+
+_SettingsDumper.add_representer(_Pair, _represent_pair)
+
+
+def _event_document(event: EventData) -> dict[str, Any]:
+    """One event as YAML; `active: false` is written only for someone sitting this one out."""
+    return {
+        "id": event.id,
+        "name": event.name,
+        "gift": {
+            "exchange_day": event.gift.exchange_day,
+            "exchange_month": event.gift.exchange_month,
+            "min_budget": event.gift.min_budget,
+            "max_budget": event.gift.max_budget,
+        },
+        "participants": [
+            {"name": p.name, "email": p.email, **({} if p.active else {"active": False})}
+            for p in event.participants
+        ],
+        "restrictions": [_Pair(pair) for pair in event.restrictions],
+    }
+
+
+def save_settings(data: ConfigData, path: Path) -> None:
+    """
+    Write the settings back to YAML, atomically.
+
+    The file is regenerated, so comments a person added by hand are replaced by
+    a fixed header. `Config` reads back exactly what this writes.
+
+    Args:
+        data: The settings to save
+        path: Destination file (the app folder's settings.yaml)
+
+    Raises:
+        InvisibleFriendError: If the file cannot be written
+    """
+    document = {
+        "app": {
+            "language": data.language,
+            "max_attempts": data.max_attempts,
+            "active_event": data.active_event,
+        },
+        "email": {"smtp_server": data.smtp_server, "smtp_port": data.smtp_port},
+        "events": [_event_document(event) for event in data.events],
+    }
+    text = yaml.dump(
+        document,
+        Dumper=_SettingsDumper,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+    )
+    FileHandler.write_text_atomically(path, _SETTINGS_HEADER + text)
+
+
+def _quote_env(value: str) -> str:
+    """Double-quote a .env value, escaping what python-dotenv unescapes."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def write_credentials(env_path: Path, sender: str, password: str) -> None:
+    """
+    Save the sender's address and app password to the .env, readable by its owner only.
+
+    Any other variable already in the file is kept. The new values also go into
+    this process's environment, so the running app uses them at once:
+    `load_dotenv` never overwrites a variable that is already set.
+
+    Args:
+        env_path: The .env to write (the app folder's)
+        sender: Gmail address the emails are sent from
+        password: Its app password
+
+    Raises:
+        ConfigError: If the address is malformed or the password empty or multi-line
+        InvisibleFriendError: If the file cannot be written
+    """
+    sender = sender.strip()
+    # Copied from a web page, the gaps of an app password can be non-breaking
+    # spaces, which SMTP cannot send.
+    password = password.replace("\xa0", " ").strip()
+    if not is_valid_email(sender):
+        raise ConfigError("MAILSENDER must be a valid email address")
+    if not password or "\n" in password or "\r" in password:
+        raise ConfigError("PASSWORD cannot be empty or contain a line break")
+
+    existing = dotenv_values(env_path) if env_path.is_file() else {}
+    values = {key: value for key, value in existing.items() if value is not None}
+    values["MAILSENDER"] = sender
+    values["PASSWORD"] = password
+    body = "".join(f"{key}={_quote_env(value)}\n" for key, value in values.items())
+    FileHandler.write_text_atomically(env_path, _ENV_HEADER + body)
+
+    os.environ["MAILSENDER"] = sender
+    os.environ["PASSWORD"] = password

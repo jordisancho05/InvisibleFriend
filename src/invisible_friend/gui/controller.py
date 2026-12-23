@@ -1,0 +1,793 @@
+"""What the window does, without the window.
+
+Every change the window makes and every question it asks goes through
+`GuiController`: it keeps the settings in memory, validates each edit, saves the
+settings after every change, runs the test draw and the real delivery, and reads
+the history. It never touches Tk, so the suite tests it without a display; the
+widgets in `app.py` only turn clicks into these calls and results into text.
+"""
+
+import calendar
+import json
+import os
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from invisible_friend.__main__ import InvisibleFriendApp
+from invisible_friend.config import Config, save_settings, write_credentials
+from invisible_friend.exceptions import (
+    AssignmentError,
+    ConfigError,
+    ImpossibleDrawError,
+    InvisibleFriendError,
+)
+from invisible_friend.history import Delivery, DrawHistory, DrawRecord, prune_all
+from invisible_friend.i18n import available_languages
+from invisible_friend.models import (
+    ConfigData,
+    EventData,
+    GiftDetails,
+    Person,
+    is_valid_email,
+    unique_id,
+)
+from invisible_friend.paths import AppPaths
+from invisible_friend.services.email_service import EmailService
+from invisible_friend.templates.email_template import EmailTemplate
+from invisible_friend.utils.file_handler import FileHandler
+from invisible_friend.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+# Any year works for the day check: a leap one, so 29 February is accepted like
+# GiftDetails accepts it.
+_LEAP_YEAR = 2024
+
+# Window-only state (has the tutorial been seen? how did the test emails go?), kept
+# apart from settings.yaml, which the command line shares.
+WINDOW_STATE = "window.json"
+
+# A test email proves that an address works for this time, not for ever.
+CHECK_DAYS = 90
+
+
+class InputError(InvisibleFriendError):
+    """A user mistake, carried as a catalogue key the window shows in the user's language."""
+
+    def __init__(self, key: str, **values: object) -> None:
+        super().__init__(key)
+        self.key = key
+        self.values = values
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """What a real delivery achieved."""
+
+    sent: int
+    failed: int
+    record: Path
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    """What a batch of test emails or resends achieved."""
+
+    sent: int
+    failed: list[str]
+    missing: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AddressCheck:
+    """How the last test email to an address went."""
+
+    delivered: bool
+    when: datetime
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step of the Draw view: where it stands, and the catalogue text that says so."""
+
+    id: str  # "people", "sender", "test_draw", "test_email" or "send"
+    state: str  # "done", "todo" (nothing wrong, just not done) or "missing" (needs fixing)
+    key: str
+    values: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EventSummary:
+    """One event as the Events view lists it."""
+
+    id: str
+    name: str
+    taking_part: int
+    people: int
+    gift: GiftDetails
+    draws: int
+    current: bool
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """One person of an archived draw as the history lists them: never their receiver."""
+
+    name: str
+    email: str
+    status: str  # "sent", "failed" or "unknown"
+
+
+def mask_email(address: str) -> str:
+    """Show an address without giving it away: ``p***@gmail.com``."""
+    local, _, domain = address.partition("@")
+    return f"{local[:1]}***@{domain}" if domain else "***"
+
+
+class GuiController:
+    """The window's state and actions."""
+
+    def __init__(self, paths: AppPaths, clock: Callable[[], datetime] = datetime.now) -> None:
+        """
+        Load the settings and forget the draws older than a year.
+
+        Args:
+            paths: The app folders
+            clock: Returns the current local time; replaceable in tests
+        """
+        self.paths = paths
+        self._clock = clock
+        # (error, backup) when the settings on disk could not be read.
+        self.load_problem: tuple[str, Path] | None = None
+        self.data = self._load()
+        # The last test draw: shown to the organiser, never the one that is sent.
+        self.test_draw: dict[str, str] | None = None
+        prune_all(paths.history_dir, clock)
+
+    @property
+    def history(self) -> DrawHistory:
+        """The open event's history: each event keeps its own."""
+        return DrawHistory(self.paths.event_history_dir(self.data.event.id), self._clock)
+
+    # -- persistence ---------------------------------------------------------
+
+    def _load(self) -> ConfigData:
+        """The saved settings, or empty ones on a first run or an unreadable file."""
+        if self.paths.env_file.is_file():
+            load_dotenv(self.paths.env_file)
+        settings = self.paths.settings_file
+        if not settings.exists():
+            return ConfigData()
+        try:
+            return Config(settings, self.paths.env_file).data
+        except ConfigError as e:
+            # Keep the broken file: the first save would otherwise overwrite it.
+            stamp = self._clock().strftime("%Y-%m-%d_%H-%M-%S")
+            backup = settings.with_name(f"settings.broken-{stamp}.yaml")
+            shutil.copy2(settings, backup)
+            logger.warning("Unreadable settings kept as %s: %s", backup, e)
+            self.load_problem = (str(e), backup)
+            return ConfigData()
+
+    def _changed(self) -> None:
+        """Save after every edit, so closing the window never loses work."""
+        try:
+            save_settings(self.data, self.paths.settings_file)
+        except InvisibleFriendError as e:
+            raise InputError("errors.save_failed", error=e) from e
+
+    def _draw_changed(self) -> None:
+        """Save an edit to who can draw whom: a test draw made before it no longer counts."""
+        self.test_draw = None
+        self._changed()
+
+    # -- participants --------------------------------------------------------
+
+    def add_person(self, name: str, email: str, active: bool = True) -> Person:
+        """Add a participant; the name must be new and the email well-formed."""
+        person = self._make_person(name, email, replacing=None, active=active)
+        self.data.participants.append(person)
+        self._draw_changed()
+        return person
+
+    def update_person(
+        self, old_name: str, name: str, email: str, active: bool | None = None
+    ) -> Person:
+        """Edit a participant; a rename is carried into their restrictions.
+
+        `active=None` keeps whether they take part.
+        """
+        index = self._index_of(old_name)
+        old = self.data.participants[index]
+        person = self._make_person(
+            name, email, replacing=old_name, active=old.active if active is None else active
+        )
+        self.data.participants[index] = person
+        if person.name != old_name:
+            self.data.restrictions = [
+                [person.name if member == old_name else member for member in pair]
+                for pair in self.data.restrictions
+            ]
+        if (person.name, person.active) == (old.name, old.active):
+            self._changed()  # just the address: the test draw still holds
+        else:
+            self._draw_changed()
+        self._forget_unlisted_addresses()
+        return person
+
+    def remove_person(self, name: str) -> None:
+        """Remove a participant together with the restrictions that name them."""
+        del self.data.participants[self._index_of(name)]
+        self.data.restrictions = [pair for pair in self.data.restrictions if name not in pair]
+        self._draw_changed()
+        self._forget_unlisted_addresses()
+
+    def set_active(self, name: str, active: bool) -> None:
+        """Put someone in this event's draw or leave them out, keeping their details."""
+        index = self._index_of(name)
+        person = self.data.participants[index]
+        self.data.participants[index] = Person(person.name, person.email, active)
+        self._draw_changed()
+
+    def toggle_active(self, name: str) -> bool:
+        """Flip whether someone takes part; returns the new state."""
+        active = not self.data.participants[self._index_of(name)].active
+        self.set_active(name, active)
+        return active
+
+    def shares_address_with(self, name: str) -> list[str]:
+        """Who else taking part gets their email at this person's address."""
+        for group in self.data.event.shared_addresses():
+            if name in group:
+                return [other for other in group if other != name]
+        return []
+
+    def _index_of(self, name: str) -> int:
+        for index, person in enumerate(self.data.participants):
+            if person.name == name:
+                return index
+        raise InputError("errors.unknown_person", name=name)
+
+    def _make_person(
+        self, name: str, email: str, replacing: str | None, active: bool = True
+    ) -> Person:
+        name = " ".join(name.split())
+        email = email.strip()
+        if not name:
+            raise InputError("errors.name_required")
+        # Case-insensitive on purpose: "ana" and "Ana" would be two people to the
+        # code and one person to everybody reading the emails.
+        taken = {p.name.casefold() for p in self.data.participants if p.name != replacing}
+        if name.casefold() in taken:
+            raise InputError("errors.name_taken", name=name)
+        if not is_valid_email(email):
+            raise InputError("errors.email_invalid", email=email)
+        return Person(name, email, active)
+
+    # -- restrictions --------------------------------------------------------
+
+    def add_restriction(self, first: str, second: str) -> None:
+        """Forbid two participants from drawing each other (both ways)."""
+        names = {p.name for p in self.data.participants}
+        for name in (first, second):
+            if name not in names:
+                raise InputError("errors.unknown_person", name=name)
+        if first == second:
+            raise InputError("errors.restriction_same")
+        if any(set(pair) == {first, second} for pair in self.data.restrictions):
+            raise InputError("errors.restriction_exists")
+        self.data.restrictions.append([first, second])
+        self._draw_changed()
+
+    def remove_restriction(self, first: str, second: str) -> None:
+        """Remove a restriction, whichever order its two names are given in."""
+        self.data.restrictions = [
+            pair for pair in self.data.restrictions if set(pair) != {first, second}
+        ]
+        self._draw_changed()
+
+    # -- gift, language ------------------------------------------------------
+
+    def set_gift(
+        self, day: str | int, month: int, min_budget: str | int, max_budget: str | int | None
+    ) -> GiftDetails:
+        """Set the exchange date and the budget; an empty maximum means no maximum."""
+        exchange_day = self._whole_number(day)
+        minimum = self._whole_number(min_budget)
+        maximum = (
+            None
+            if max_budget is None or str(max_budget).strip() == ""
+            else self._whole_number(max_budget)
+        )
+        if not 1 <= month <= 12:
+            raise InputError("errors.date_invalid")
+        if not 1 <= exchange_day <= calendar.monthrange(_LEAP_YEAR, month)[1]:
+            raise InputError("errors.date_invalid")
+        if minimum < 1:
+            raise InputError("errors.budget_min")
+        if maximum is not None and maximum < minimum:
+            raise InputError("errors.budget_range")
+        self.data.gift = GiftDetails(exchange_day, month, minimum, maximum)
+        self._changed()
+        return self.data.gift
+
+    @staticmethod
+    def _whole_number(value: str | int) -> int:
+        try:
+            return int(str(value).strip())
+        except ValueError as e:
+            raise InputError("errors.number_required") from e
+
+    # -- events --------------------------------------------------------------
+
+    def event_summaries(self) -> list[EventSummary]:
+        """Every event, in saved order, with who takes part and how many draws went out."""
+        return [
+            EventSummary(
+                id=event.id,
+                name=event.name,
+                taking_part=len(event.players),
+                people=len(event.participants),
+                gift=event.gift,
+                draws=len(
+                    DrawHistory(self.paths.event_history_dir(event.id), self._clock).records()
+                ),
+                current=event.id == self.data.active_event,
+            )
+            for event in self.data.events
+        ]
+
+    def switch_event(self, event_id: str) -> None:
+        """Open another event: every section then works on it."""
+        if event_id not in {event.id for event in self.data.events}:
+            raise InputError("errors.unknown_event")
+        self.data.active_event = event_id
+        self.test_draw = None
+        self._changed()
+
+    def create_event(self, name: str, copy_from: str | None = None) -> EventData:
+        """
+        Add an event and open it.
+
+        Args:
+            name: Its name, unique among the events (case-insensitive)
+            copy_from: Id of an event whose people, restrictions and gift details
+                are copied, so a new edition needs no retyping; empty when None
+        """
+        name = self._event_name(name, ignore=None)
+        source = None if copy_from is None else self._event(copy_from)
+        event = EventData(
+            unique_id(name, (e.id for e in self.data.events)),
+            name,
+            participants=(
+                [Person(p.name, p.email, p.active) for p in source.participants] if source else []
+            ),
+            restrictions=[list(pair) for pair in source.restrictions] if source else [],
+            gift=source.gift if source else GiftDetails(),
+        )
+        self.data.events.append(event)
+        self.data.active_event = event.id
+        self.test_draw = None
+        self._changed()
+        return event
+
+    def rename_event(self, event_id: str, name: str) -> None:
+        """Rename an event; its id, and so its history, stay the same."""
+        event = self._event(event_id)
+        event.name = self._event_name(name, ignore=event_id)
+        self._changed()
+
+    def delete_event(self, event_id: str) -> None:
+        """Delete an event with its people, restrictions, last draw and history."""
+        event = self._event(event_id)
+        if len(self.data.events) == 1:
+            raise InputError("errors.last_event")
+        self.data.events.remove(event)
+        if self.data.active_event == event_id:
+            self.data.active_event = self.data.events[0].id
+            self.test_draw = None
+        self._changed()
+        DrawHistory(self.paths.event_history_dir(event_id), self._clock).clear()
+        self.paths.draw_file(event_id).unlink(missing_ok=True)
+        self._forget_unlisted_addresses()
+
+    def _event(self, event_id: str) -> EventData:
+        for event in self.data.events:
+            if event.id == event_id:
+                return event
+        raise InputError("errors.unknown_event")
+
+    def _event_name(self, name: str, ignore: str | None) -> str:
+        name = " ".join(name.split())
+        if not name:
+            raise InputError("errors.event_name_required")
+        taken = {e.name.casefold() for e in self.data.events if e.id != ignore}
+        if name.casefold() in taken:
+            raise InputError("errors.event_name_taken", name=name)
+        return name
+
+    def set_language(self, code: str) -> None:
+        """Switch the language of the window and of the emails."""
+        if code not in available_languages():
+            raise InputError("errors.unexpected", error=code)
+        self.data.language = code
+        self._changed()
+
+    # -- sender --------------------------------------------------------------
+
+    @staticmethod
+    def sender() -> str | None:
+        """The configured Gmail address, if any."""
+        return os.environ.get("MAILSENDER") or None
+
+    def has_credentials(self) -> bool:
+        """Whether a real delivery has the sender and the app password it needs."""
+        return bool(os.environ.get("MAILSENDER") and os.environ.get("PASSWORD"))
+
+    def save_sender(self, sender: str, password: str) -> None:
+        """Save the Gmail address and its app password to the app folder's .env."""
+        if not is_valid_email(sender.strip()):
+            raise InputError("errors.email_invalid", email=sender.strip())
+        if not password.strip():
+            raise InputError("errors.password_required")
+        try:
+            write_credentials(self.paths.env_file, sender, password)
+        except InvisibleFriendError as e:
+            raise InputError("errors.save_failed", error=e) from e
+
+    def check_account(self) -> None:
+        """
+        Sign in with the saved credentials and sign out again, sending nothing.
+
+        Raises:
+            InputError: If no sender is configured
+            EmailError: If the server rejects the credentials or cannot be reached
+        """
+        if not self.has_credentials():
+            raise InputError("errors.no_sender")
+        EmailService(
+            self.data.smtp_server,
+            self.data.smtp_port,
+            os.environ["MAILSENDER"],
+            os.environ["PASSWORD"],
+        ).check_login()
+
+    # -- draws ---------------------------------------------------------------
+
+    def _app(self) -> InvisibleFriendApp:
+        """The command line's own flow, on the settings this window just saved."""
+        return InvisibleFriendApp(self.paths.settings_file, self.paths, self.data.active_event)
+
+    def _check_drawable(self) -> None:
+        if len(self.data.event.players) < 2:
+            raise InputError("errors.not_enough_people")
+
+    @staticmethod
+    def _draw(app: InvisibleFriendApp) -> dict[Person, Person]:
+        """A new draw, with a failure explained: impossible is not the same as not found."""
+        try:
+            return app.generate_assignments()
+        except ImpossibleDrawError as e:
+            raise InputError("errors.draw_impossible") from e
+        except AssignmentError as e:
+            raise InputError("errors.draw_not_found") from e
+
+    def run_test_draw(self) -> dict[str, str]:
+        """Make a draw that is shown but never sent nor archived."""
+        self._check_drawable()
+        self._changed()
+        app = self._app()
+        assignments = self._draw(app)
+        self.test_draw = app.secret_santa_service.get_formatted_assignments(assignments)
+        return self.test_draw
+
+    def preview_email(self) -> tuple[str, str]:
+        """Subject and body of one email from the test draw, exactly as it would be sent."""
+        if not self.test_draw:
+            raise InputError("errors.no_test_draw")
+        giver, receiver = next(iter(self.test_draw.items()))
+        language = self.data.language
+        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language)
+        return EmailTemplate.subject(language), body
+
+    def send(self, progress: Callable[[int, int], None] | None = None) -> SendResult:
+        """
+        Make a NEW draw, email it for real and archive it.
+
+        The test draw is deliberately not reused: the organiser may have seen it.
+        Runs on a worker thread in the window, so it must not touch Tk.
+
+        Args:
+            progress: Called with (done, total) after each recipient
+
+        Raises:
+            InputError: If the sender is missing or no draw is possible
+            EmailError: If the SMTP session cannot be opened at all (nothing was sent)
+        """
+        if not self.has_credentials():
+            raise InputError("errors.no_sender")
+        self._check_drawable()
+        self._changed()
+        app = self._app()
+        assignments = self._draw(app)
+        sent, failed, record = app.deliver(assignments, progress)
+        self.test_draw = None
+        return SendResult(sent, failed, record)
+
+    def history_records(self) -> list[DrawRecord]:
+        """The archived draws, newest first."""
+        return self.history.records()
+
+    def current_draw(self) -> DrawRecord | None:
+        """The last draw sent for the coming exchange, if any: last year's does not count."""
+        return self.history.current(self.data.gift)
+
+    def days_left(self) -> int:
+        """Days until the open event's exchange: 0 is today."""
+        today = self._clock().date()
+        return (self.data.gift.next_exchange(today) - today).days
+
+    def ready_to_email(self) -> bool:
+        """Whether a real delivery has the people and the sender it needs."""
+        return len(self.data.event.players) >= 2 and self.has_credentials()
+
+    def draw_steps(self) -> list[Step]:
+        """What to do before sending, in order, and how each step stands."""
+        event = self.data.event
+        # Sharing an address is allowed (a family with one mailbox), so it is
+        # pointed out without holding anything up.
+        shared = event.shared_addresses()
+        steps = [
+            Step(
+                "people",
+                "done",
+                "gui.step_people_shared" if shared else "gui.step_people_done",
+                {
+                    "active": len(event.players),
+                    "count": len(event.participants),
+                    "restrictions": len(event.restrictions),
+                    "names": "; ".join(", ".join(group) for group in shared),
+                },
+            )
+            if len(event.players) >= 2
+            else Step("people", "missing", "errors.not_enough_people"),
+            Step(
+                "sender",
+                "done",
+                "gui.step_sender_done",
+                {"sender": mask_email(self.sender() or "")},
+            )
+            if self.has_credentials()
+            else Step("sender", "missing", "gui.sender_missing"),
+            Step("test_draw", "done", "gui.step_test_draw_done")
+            if self.test_draw
+            else Step("test_draw", "todo", "gui.step_test_draw_todo"),
+        ]
+        return [*steps, self._test_email_step(), self._send_step()]
+
+    def _test_email_step(self) -> Step:
+        checks = self.address_checks()
+        count = len(self.data.event.players)
+        tried = [checks[p.email] for p in self.data.event.players if p.email in checks]
+        failed = sum(1 for check in tried if not check.delivered)
+        values: dict[str, object] = {"count": count}
+        if failed:
+            return Step(
+                "test_email", "missing", "gui.step_test_email_failed", {**values, "failed": failed}
+            )
+        if not tried:
+            return Step("test_email", "todo", "gui.step_test_email_todo")
+        if len(tried) < count:
+            return Step(
+                "test_email", "todo", "gui.step_test_email_some", {**values, "sent": len(tried)}
+            )
+        return Step("test_email", "done", "gui.step_test_email_done", values)
+
+    def _send_step(self) -> Step:
+        sent = self.current_draw()
+        if sent is not None:
+            pending = len(sent.undelivered())
+            when: dict[str, object] = {
+                "day": sent.created.day,
+                "month": sent.created.month,
+                "count": len(sent.assignments),
+            }
+            if pending:
+                return Step(
+                    "send", "missing", "gui.step_send_partial", {**when, "pending": pending}
+                )
+            return Step("send", "done", "gui.step_send_done", when)
+        if not self.ready_to_email():
+            return Step("send", "todo", "gui.step_send_blocked")
+        return Step("send", "todo", "gui.step_send_todo", {"count": len(self.data.event.players)})
+
+    # -- test emails, resends ------------------------------------------------
+
+    def _email_service(self, gift: GiftDetails, language: str) -> EmailService:
+        return EmailService(
+            self.data.smtp_server,
+            self.data.smtp_port,
+            os.environ["MAILSENDER"],
+            os.environ["PASSWORD"],
+            gift=gift,
+            language=language,
+        )
+
+    def send_test_emails(
+        self,
+        progress: Callable[[int, int], None] | None = None,
+        names: list[str] | None = None,
+    ) -> BatchResult:
+        """
+        Email participants a test that reveals nothing, to prove their address works.
+
+        Not a draw: nothing is archived. Runs on a worker thread in the window.
+
+        Args:
+            progress: Called with (done, total) after each recipient
+            names: The people to write to; everyone taking part when None
+        """
+        if not self.has_credentials():
+            raise InputError("errors.no_sender")
+        if not self.data.event.players:
+            raise InputError("errors.no_participants")
+        # Only the people taking part: the others will not get the real email either.
+        emails = {person.name: person.email for person in self.data.event.players}
+        if names is not None:
+            for name in names:
+                if name not in emails:
+                    raise InputError("errors.unknown_person", name=name)
+            emails = {name: address for name, address in emails.items() if name in names}
+        # An empty pick must never fall back to writing to everybody.
+        if not emails:
+            raise InputError("errors.nobody_chosen")
+        outcomes: dict[str, bool] = {}
+        sent, _ = self._email_service(self.data.gift, self.data.language).send_test_emails(
+            emails, progress=progress, on_delivery=outcomes.__setitem__
+        )
+        when = self._clock().replace(microsecond=0)
+        self._save_address_checks(
+            self.address_checks()
+            | {emails[name]: AddressCheck(ok, when) for name, ok in outcomes.items()}
+        )
+        return BatchResult(
+            sent, sorted((name for name, ok in outcomes.items() if not ok), key=str.casefold)
+        )
+
+    def address_checks(self) -> dict[str, AddressCheck]:
+        """
+        How the last test email to each address went, leaving out the old ones.
+
+        Kept by address, not by name: a corrected address starts unchecked, and one
+        that works is known to work in every event. "Delivered" means that the
+        server accepted it, not that anybody read it.
+        """
+        stored = self._window_state().get("test_emails")
+        if not isinstance(stored, dict):
+            return {}
+        oldest = self._clock() - timedelta(days=CHECK_DAYS)
+        checks = {}
+        for address, entry in stored.items():
+            try:
+                check = AddressCheck(
+                    entry["delivered"] is True, datetime.fromisoformat(entry["when"])
+                )
+                if check.when >= oldest:
+                    checks[str(address)] = check
+            except (KeyError, TypeError, ValueError):
+                continue  # edited by hand: as if it had never been tested
+        return checks
+
+    def _save_address_checks(self, checks: dict[str, AddressCheck]) -> None:
+        """Remember the checks of the addresses still in some event, and only those."""
+        listed = {person.email for event in self.data.events for person in event.participants}
+        state = self._window_state()
+        state["test_emails"] = {
+            address: {"delivered": check.delivered, "when": check.when.isoformat()}
+            for address, check in checks.items()
+            if address in listed
+        }
+        try:
+            self._save_window_state(state)
+        except InvisibleFriendError as e:
+            # The emails did go out: failing here would say the opposite.
+            logger.warning("Could not remember how the test emails went: %s", e)
+
+    def _forget_unlisted_addresses(self) -> None:
+        """Somebody left or changed address: do not keep the old one around."""
+        if self._window_state().get("test_emails"):
+            self._save_address_checks(self.address_checks())
+
+    def recipients(self, record: DrawRecord) -> list[Recipient]:
+        """
+        The people of a draw with the address a resend would use and how their email went.
+
+        The address is the one they have now in Participants, so a corrected typo
+        is picked up; someone no longer listed falls back to the address used then.
+        """
+        current = {person.name: person.email for person in self.data.participants}
+        rows = []
+        # Alphabetical, whatever order the record keeps: a list in draw order
+        # would let the next row give away each person's receiver.
+        for name in sorted(record.assignments, key=str.casefold):
+            delivery = record.deliveries.get(name)
+            address = current.get(name) or (delivery.email if delivery else "")
+            outcome = None if delivery is None else delivery.delivered
+            status = {None: "unknown", True: "sent", False: "failed"}[outcome]
+            rows.append(Recipient(name, address, status))
+        return rows
+
+    def resend(
+        self,
+        record: DrawRecord,
+        names: list[str] | None = None,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> BatchResult:
+        """
+        Send a draw's emails again: the SAME assignment, never a new draw.
+
+        The emails carry the gift details and language the draw was sent with;
+        the address is each person's current one (see `recipients`).
+
+        Args:
+            record: The archived draw
+            names: The givers to resend to; everyone in the draw when None
+            progress: Called with (done, total) after each recipient
+        """
+        if not self.has_credentials():
+            raise InputError("errors.no_sender")
+        # Re-read it: an earlier resend may have updated the file since it was listed.
+        fresh = next((r for r in self.history.records() if r.path == record.path), record)
+        targets = sorted(fresh.assignments, key=str.casefold) if names is None else names
+        addresses = {row.name: row.email for row in self.recipients(fresh)}
+        emails = {name: addresses[name] for name in targets if addresses.get(name)}
+        missing = [name for name in targets if not addresses.get(name)]
+        if not emails:
+            raise InputError("errors.no_address", names=", ".join(missing))
+
+        service = self._email_service(
+            fresh.gift or self.data.gift, fresh.language or self.data.language
+        )
+        outcomes: dict[str, bool] = {}
+        sent, _ = service.send_assignments(
+            {name: fresh.assignments[name] for name in emails},
+            emails,
+            progress=progress,
+            on_delivery=outcomes.__setitem__,
+        )
+        when = self._clock().replace(microsecond=0)
+        self.history.update_deliveries(
+            fresh, {name: Delivery(emails[name], ok, when) for name, ok in outcomes.items()}
+        )
+        failed = sorted((name for name, ok in outcomes.items() if not ok), key=str.casefold)
+        return BatchResult(sent, failed, missing)
+
+    # -- tutorial ------------------------------------------------------------
+
+    def _window_state(self) -> dict[str, object]:
+        try:
+            state = json.loads((self.paths.config_dir / WINDOW_STATE).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def _save_window_state(self, state: dict[str, object]) -> None:
+        FileHandler.write_text_atomically(
+            self.paths.config_dir / WINDOW_STATE,
+            json.dumps(state, indent=2, ensure_ascii=False) + "\n",
+        )
+
+    def tutorial_pending(self) -> bool:
+        """Whether the guided tour has never been finished or skipped."""
+        return not self._window_state().get("tutorial_done")
+
+    def mark_tutorial_done(self) -> None:
+        """Remember that the tour was seen, so it does not open again by itself."""
+        state = self._window_state()
+        state["tutorial_done"] = True
+        self._save_window_state(state)

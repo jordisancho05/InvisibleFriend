@@ -46,12 +46,21 @@ jobs:
         run: mypy src
 
   test:
-    name: Test (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Test (py${{ matrix.python-version }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        include:
+          # The runner with a display, so the window's tests run here: on the same
+          # system and Python the executable is released with.
+          - os: windows-latest
+            python-version: "3.12"
+    env:
+      # There a Tk that does not start is a failure, not a reason to skip them.
+      REQUIRE_TK: ${{ matrix.os == 'windows-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
 
