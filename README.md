@@ -24,8 +24,7 @@ share the same settings.
 
 ## 📥 Download and run (Windows)
 
-1. Download the latest release from GitHub → **Releases** (if there is none yet, see *Build the
-   executable* or *Install from source* below):
+1. Download the latest release from GitHub → **Releases**:
    - `InvisibleFriend-vX.Y.Z.exe` — a single executable: download and run.
    - `InvisibleFriend-vX.Y.Z-onedir.zip` — a folder; starts faster (unzip and run the `.exe` inside).
 2. The first start opens a **guided tour** of every section. Skip it whenever you like; Settings

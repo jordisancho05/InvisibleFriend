@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
 ### Added
 - **`--hide-draw` flag**, for an organiser who also takes part: the console shows the progress and
   the delivery summary but no assignment, so `python main.py --send --hide-draw` delivers the emails
@@ -225,6 +227,7 @@ First stable release.
 - pytest suite covering the validators, the assignment service and the email service.
 - `pyproject.toml` with the runtime dependencies, a `dev` extra and SemVer versioning.
 
-[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jordisancho05/InvisibleFriend/releases/tag/v1.2.0
 [1.1.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jordisancho05/InvisibleFriend/releases/tag/v1.0.0
