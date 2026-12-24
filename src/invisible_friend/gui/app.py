@@ -56,6 +56,7 @@ from invisible_friend.gui.widgets import gift_icon as make_gift_icon
 from invisible_friend.history import DrawRecord
 from invisible_friend.i18n import Catalog, available_languages
 from invisible_friend.paths import app_paths, migrate_legacy_files
+from invisible_friend.services.secret_santa import Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.logger import configure_logging, get_logger
 
@@ -559,6 +560,11 @@ class SantaApp:
         label(
             bar, self.t("gui.restrictions_count", count=len(pairs)), self.fonts, "section", "gold"
         ).pack(side="right")
+        # Packed before the list, from the bottom up: in a low window the list
+        # gives up its height, never the switch below it.
+        self.status = label(parent, "", self.fonts, "small", "green_text")
+        self.status.pack(side="bottom", fill="x", pady=(SPACING["sm"], 0))
+        self._past_draws_option(parent)
         self.restriction_tree = table(parent, [("pair", self.t("gui.col_pair"), 520)])
         if not pairs:
             empty_hint(self.restriction_tree, self.t("gui.restrictions_empty"), self.fonts)
@@ -568,8 +574,24 @@ class SantaApp:
                 tags=("odd" if index % 2 else "even",),
             )  # fmt: skip
         self.restriction_tree.bind("<Delete>", lambda _event: self.remove_restriction())
-        self.status = label(parent, "", self.fonts, "small", "green_text")
-        self.status.pack(fill="x", pady=(SPACING["sm"], 0))
+
+    def _past_draws_option(self, parent: tk.Frame) -> None:
+        """The switch of the other rule about who can draw whom: not repeating earlier draws."""
+        panel = card(parent)
+        panel.pack(side="bottom", fill="x", pady=(SPACING["md"], 0))
+        self.avoid_past = tk.BooleanVar(value=self.controller.data.event.avoid_past_draws)
+        ttk.Checkbutton(
+            panel, text=self.t("gui.avoid_past_draws"), variable=self.avoid_past,
+            style="Santa.TCheckbutton", command=self.toggle_past_draws,
+        ).pack(anchor="w")  # fmt: skip
+        key, values = self.controller.past_draws_note()
+        label(
+            panel, self.t(key, **values), self.fonts, "small", "text_muted", "surface", wrap=WRAP
+        ).pack(fill="x", pady=(SPACING["xs"], 0))
+
+    def toggle_past_draws(self) -> None:
+        avoid = self.avoid_past.get()
+        self.attempt(lambda: self.controller.set_avoid_past_draws(avoid))
 
     def add_restriction(self) -> RestrictionDialog | None:
         names = [person.name for person in self.controller.data.participants]
@@ -1250,9 +1272,12 @@ class SantaApp:
         if kind == "sent" and isinstance(payload, SendResult):
             self.refresh()
             if payload.failed:
-                self.report(self.t("gui.sent_partial", sent=payload.sent, failed=payload.failed))
+                text = self.t("gui.sent_partial", sent=payload.sent, failed=payload.failed)
             else:
-                self.report(self.t("gui.sent_ok", sent=payload.sent), ok=True)
+                text = self.t("gui.sent_ok", sent=payload.sent)
+            if payload.overlap is not Overlap.NONE:
+                text += "\n\n" + self.t(f"gui.sent_{payload.overlap.value}")
+            self.report(text, ok=not payload.failed)
             return
         if kind == "tested" and isinstance(payload, BatchResult):
             self.refresh()  # the step now says how it went

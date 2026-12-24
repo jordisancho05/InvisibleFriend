@@ -1,6 +1,8 @@
 """Core service that generates the Secret Santa assignments."""
 
 import random
+from collections.abc import Iterator, Mapping, Sequence
+from enum import Enum
 
 from invisible_friend.exceptions import AssignmentError, ImpossibleDrawError
 from invisible_friend.models import Person
@@ -15,6 +17,39 @@ _rng = random.SystemRandom()
 
 # Dead ends the systematic search may meet before giving up (about a second).
 SEARCH_LIMIT = 50_000
+
+# Up to this many players, avoiding the last draw leaves one or two possible ones:
+# whoever remembers it can work out the new one.
+GUESSABLE_PLAYERS = 5
+
+
+class Overlap(Enum):
+    """How much a draw repeats the earlier ones it had to avoid."""
+
+    NONE = "none"
+    SWAPPED = "swapped"  # somebody gives to the person who gave to them
+    REPEATED = "repeated"  # somebody gives to the same person again
+
+
+def draws_to_avoid(players: int) -> int:
+    """
+    How many earlier draws a new one should not repeat.
+
+    Each of them takes up to two people away from everybody (the one they gave
+    to and the one who gave to them), so this is as many as fit in half of the
+    other players: 1 up to 8 people, 2 from 9, 3 from 13... Avoiding more would
+    leave so few options that the draw could be guessed.
+    """
+    return max(1, (players - 1) // 4)
+
+
+def overlap(draw: Mapping[str, str], previous: Sequence[Mapping[str, str]]) -> Overlap:
+    """Compare a draw (giver name -> receiver name) with the earlier ones."""
+    if any(old.get(giver) == receiver for old in previous for giver, receiver in draw.items()):
+        return Overlap.REPEATED
+    if any(old.get(receiver) == giver for old in previous for giver, receiver in draw.items()):
+        return Overlap.SWAPPED
+    return Overlap.NONE
 
 
 class SecretSantaService:
@@ -31,7 +66,9 @@ class SecretSantaService:
         self.validator = validator
         self.max_attempts = max_attempts
 
-    def generate_assignments(self, participants: list[Person]) -> dict[Person, Person]:
+    def generate_assignments(
+        self, participants: list[Person], previous: Sequence[Mapping[str, str]] = ()
+    ) -> dict[Person, Person]:
         """
         Generate a valid cycle of assignments.
 
@@ -41,8 +78,14 @@ class SecretSantaService:
         Shuffling finds one at once unless there are many restrictions; when it
         does not, a systematic search either finds one or proves there is none.
 
+        The pairs of the `previous` draws are avoided both ways, like restrictions.
+        Unlike them they give way when there is no other draw (always with four
+        people or fewer): see `_stricter_rules`. `overlap()` tells whether they had to.
+
         Args:
             participants: List of participants
+            previous: Earlier draws to avoid (giver name -> receiver name), the most
+                important one first
 
         Returns:
             Dict {person: secret_friend}
@@ -55,9 +98,13 @@ class SecretSantaService:
         if len(participants) < 2:
             raise AssignmentError("At least 2 participants are required")
 
-        logger.info("Generating assignments for %s participants", len(participants))
+        logger.info(
+            "Generating assignments for %s participants, avoiding %s earlier draw(s)",
+            len(participants),
+            len(previous),
+        )
 
-        ordered = self._shuffle_cycle(participants) or self._search_cycle(participants)
+        ordered = self._draw_cycle(participants, previous)
         cycle = {person: ordered[(i + 1) % len(ordered)] for i, person in enumerate(ordered)}
         # Hand the draw back in the participants' own order, never in the
         # cycle's: in cycle order each giver's receiver is simply the next
@@ -65,17 +112,53 @@ class SecretSantaService:
         # to X" log lines, a list on screen) would reveal the whole draw.
         return {person: cycle[person] for person in participants}
 
-    def _shuffle_cycle(self, participants: list[Person]) -> list[Person] | None:
+    def _draw_cycle(
+        self, participants: list[Person], previous: Sequence[Mapping[str, str]]
+    ) -> list[Person]:
+        """A cycle that keeps the strictest rules any cycle can keep."""
+        for validator in self._stricter_rules(previous):
+            try:
+                return self._find_cycle(participants, validator)
+            except AssignmentError:
+                logger.info("No draw avoids that much of the earlier ones: giving up a part")
+        try:
+            return self._find_cycle(participants, self.validator)
+        except AssignmentError as e:
+            logger.error("%s", e)
+            raise
+
+    def _find_cycle(self, participants: list[Person], validator: PairValidator) -> list[Person]:
+        return self._shuffle_cycle(participants, validator) or self._search_cycle(
+            participants, validator
+        )
+
+    def _stricter_rules(self, previous: Sequence[Mapping[str, str]]) -> Iterator[PairValidator]:
+        """
+        The rules to try before the restrictions alone, from the strictest one.
+
+        First nobody meets anybody from the earlier draws again. Then people may
+        swap places (the receiver gives to their giver), and only if that is not
+        enough somebody may get the same person again. Each step gives up the
+        draws at the end of `previous` first.
+        """
+        for strict in range(len(previous), 0, -1):
+            yield self.validator.avoiding(previous[:strict], previous[strict:])
+        for kept in range(len(previous), 0, -1):
+            yield self.validator.avoiding((), previous[:kept])
+
+    def _shuffle_cycle(
+        self, participants: list[Person], validator: PairValidator
+    ) -> list[Person] | None:
         """A valid cycle found by shuffling (every one is equally likely), or None."""
         for attempt in range(self.max_attempts):
             shuffled = participants.copy()
             _rng.shuffle(shuffled)
-            if self.validator.validate_cycle(shuffled):
+            if validator.validate_cycle(shuffled):
                 logger.info("Assignments generated successfully on attempt %s", attempt + 1)
                 return shuffled
         return None
 
-    def _search_cycle(self, participants: list[Person]) -> list[Person]:
+    def _search_cycle(self, participants: list[Person], validator: PairValidator) -> list[Person]:
         """
         Build a valid cycle person by person, going back at each dead end.
 
@@ -88,17 +171,20 @@ class SecretSantaService:
         """
         logger.info("Shuffling was not enough with these restrictions: searching")
         size = len(participants)
-        allowed = [
+        # Whom each person may give to, and who may give to them: the same people
+        # unless some pair is forbidden in one direction only.
+        gives = [
             sum(
                 1 << i
                 for i, other in enumerate(participants)
-                if self.validator.is_valid_pair(person, other)
+                if validator.is_valid_pair(person, other)
             )
             for person in participants
         ]
-        groups = self._forbidden_groups(allowed)
+        gets = [sum(1 << j for j in range(size) if gives[j] >> i & 1) for i in range(size)]
+        groups = self._forbidden_groups([gives[i] | gets[i] for i in range(size)])
         # Start from the most restricted person: impossible draws show up sooner.
-        start = min(range(size), key=lambda i: allowed[i].bit_count())
+        start = min(range(size), key=lambda i: gives[i].bit_count() + gets[i].bit_count())
         path = [start]
         dead_ends: set[tuple[int, int]] = set()
 
@@ -107,10 +193,14 @@ class SecretSantaService:
 
         def fits(current: int, left: int) -> bool:
             """Quick reasons why the path cannot be completed, before trying anybody."""
-            # Whoever is left sits between two people, so needs two possible neighbours.
-            around = left | 1 << current | 1 << start
-            if size > 2 and any((allowed[i] & around).bit_count() < 2 for i in members(left)):
-                return False
+            # Whoever is left sits between a giver and a receiver: two different people.
+            for i in members(left):
+                givers = gets[i] & (left | 1 << current)
+                receivers = gives[i] & (left | 1 << start)
+                if not givers or not receivers:
+                    return False
+                if size > 2 and (givers | receivers).bit_count() < 2:
+                    return False
             # People who all exclude each other need somebody else between every two.
             for group in groups:
                 ends = (group >> current & 1) + (group >> start & 1)
@@ -121,7 +211,7 @@ class SecretSantaService:
         def extend(current: int, left: int) -> bool:
             """Complete the path from `current` through everybody in `left` to the start."""
             if not left:
-                return bool(allowed[current] >> start & 1)
+                return bool(gives[current] >> start & 1)
             if (current, left) in dead_ends:
                 return False
             if len(dead_ends) >= SEARCH_LIMIT:
@@ -129,7 +219,7 @@ class SecretSantaService:
                     "Gave up looking for valid assignments: there are too many restrictions"
                 )
             if fits(current, left):
-                options = members(allowed[current] & left)
+                options = members(gives[current] & left)
                 _rng.shuffle(options)
                 for option in options:
                     path.append(option)
@@ -140,9 +230,7 @@ class SecretSantaService:
             return False
 
         if not extend(start, (1 << size) - 1 & ~(1 << start)):
-            error_msg = "No valid assignments exist with these restrictions"
-            logger.error(error_msg)
-            raise ImpossibleDrawError(error_msg)
+            raise ImpossibleDrawError("No valid assignments exist with these restrictions")
         logger.info("Assignments found by searching")
         return [participants[i] for i in path]
 

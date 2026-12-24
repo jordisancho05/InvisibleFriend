@@ -6,7 +6,7 @@ Secret Santa (Amigo Invisible) organiser in Python: a Tkinter window and a CLI o
 settings. It keeps separate events (Christmas, Epiphany...), each with its participants (who may
 sit a draw out), forbidden pairs, gift details and history; generates a valid assignment as a
 single cycle, emails each participant their assigned person over Gmail SMTP and archives every real
-send in the event's history for a year. Sending is **opt-in**: the CLI simulates by default, the window asks first.
+send in the event's history for a year (longer if the next draw must avoid it). Sending is **opt-in**: the CLI simulates by default, the window asks first.
 
 ## Package map (`src/invisible_friend/`)
 - `__init__.py` — exposes `__version__`, read from the installed metadata.
@@ -23,38 +23,45 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
 - `config.py` — `Config(config_path, env_path, event)` (paths default to the app folder). Loads
   the `.env` with `load_dotenv` (variables already set win), parses the YAML into `ConfigData` and
   validates it at load time. The file holds an `events` list (each `id`, `name`, `participants`,
-  `restrictions`, `gift`); a legacy file with those three keys at the top level is read as one
+  `restrictions`, `gift`, `avoid_past_draws`, `continues`); a legacy file with those keys (all but
+  `continues`) at the top level is read as one
   event named after Christmas in its language. The open event is `event` (name or id,
   case-insensitive), else `app.active_event`, else the first. Duplicate names, malformed
   restrictions, non-numeric numbers, an unsupported `app.language`, a `gift` section with an
-  unknown key, an impossible date or max < min, a non-boolean `active`, duplicate event names or
-  ids, an id that is not a slug, both layouts at once and an unknown `event` all raise
+  unknown key, an impossible date or max < min, a non-boolean `active` or `avoid_past_draws`, duplicate event names or
+  ids, an id that is not a slug, a `continues` that names no event or leads back to itself, both layouts at once and an unknown `event` all raise
   `ConfigError` (event errors name their event). Properties: `event`, `events`,
   `participants`, `players`, `restrictions`, `gift` (the open event's), `max_attempts`,
   `smtp_server`, `smtp_port`, `language`, `data`, plus `email_sender` / `email_password` from
   the environment. `save_settings(data, path)` regenerates the YAML (fixed header, pairs inline, atomic);
-  It writes every event with its id, and `active: false` only for someone sitting a draw out.
+  It writes every event with its id, and only what differs from the default in `active: false` (someone sitting a draw out), `avoid_past_draws: false` and `continues`.
   `write_credentials(env_path, sender, password)` rewrites the `.env` (quoted values, other keys kept,
   owner-only, atomic) and puts the values into `os.environ` so the running app uses them at once.
 - `models.py` — `Person` (validates a non-empty name and a well-formed email, hashed/compared **by
   name only**; `active=False` keeps them listed but out of the draw), `Assignment`, `GiftDetails`
   (frozen; 24/12, 30 € minimum and no maximum by default; rejects an impossible date — 29 February
   allowed — a minimum below 1 and max < min), `EventData` (id, name, participants, restrictions,
-  gift; `players` = the active people, `shared_addresses()` = the players who get their email at one
-  same address), `ConfigData` (events, `active_event`, and the shared
+  gift, `avoid_past_draws`, `continues` = id of the event it was copied from; `players` = the active people, `shared_addresses()` = the players who get their email at one
+  same address), `ConfigData` (events, `active_event`, `earlier_events()` = the ids the open one
+  carries on from, closest first, and the shared
   `max_attempts`, SMTP and `language`; `event` plus `participants` / `restrictions` / `gift`
   read and write the open event), `slugify()` / `unique_id()` (ids that name folders:
   `EVENT_ID_PATTERN`) and `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError`, `ValidationError`,
   `AssignmentError`, `AlreadySentError`.
 - `validators.py` — `PairValidator`: restrictions as a `set[frozenset[str]]` (bidirectional);
-  `is_valid_pair()`, `validate_cycle()` (every `i → i+1` edge, wrap-around included).
+  `is_valid_pair(giver, receiver)`, `validate_cycle()` (every `i → i+1` edge, wrap-around included).
+  `avoiding(both_ways, one_way)` returns a stricter copy that also forbids the pairs of earlier
+  draws, the `one_way` ones only in the direction they had.
 - `services/secret_santa.py` — `generate_assignments()`: shuffle with `SystemRandom`, build the cycle
   `person[i] → person[(i+1) % n]`, up to `max_attempts` shuffles; then `_search_cycle()` builds it
   person by person with backtracking, in random order and bounded by `SEARCH_LIMIT`. The mapping is returned **in the
   participants' order**: in cycle order each giver's receiver is the next giver, so any ordered list
   of givers (log lines, a table) would give the draw away. `ImpossibleDrawError` when the
   search proves that there is none; plain `AssignmentError` with < 2 people or when it gives up.
+  The `previous` draws are avoided through `_stricter_rules()`: both ways first, then letting people
+  swap places, then letting them repeat; the restrictions alone come last. `draws_to_avoid(players)`
+  = `max(1, (players - 1) // 4)`; `overlap(draw, previous)` → `Overlap` says what gave way.
 - `services/email_service.py` — `EmailService(server, port, sender, password, gift, language)`.
   `_session()` yields one authenticated `SMTP_SSL` (with `SMTP_TIMEOUT`) reused by the whole batch. `_send_many()` drives
   `send_assignments()` and `send_test_emails()`: per person it sends (or simulates), counts and
@@ -76,8 +83,13 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   `Delivery(email, delivered, when)` per giver; `update_deliveries()` merges one
   outcome (or a resend) and recounts; `undelivered()` lists who is still waiting;
   `current(gift)` is the draw already sent for the coming exchange, if any;
-  `records()` reads them newest first (skipping damaged files); `prune()` deletes the ones older
-  than one calendar year and `clear()` all of them (an event was deleted; the folder goes once
+  `records()` reads them newest first (skipping damaged files); `previous(limit, earlier)` is what a
+  new draw must avoid: the last `limit` draws whose exchange is over (one per exchange, also from
+  the histories in `earlier`) and, last, the one already sent for the coming exchange.
+  `previous_draws(data, paths, clock)` gives those of the open event as name → name, following
+  `continues` and matching renamed people by address, or `[]` with `avoid_past_draws` off.
+  `prune()` deletes the ones older than one calendar year, except those `previous()` still needs
+  (up to one more year per draw it looks back), and `clear()` all of them (an event was deleted; the folder goes once
   empty). `prune_all(root, clock)` prunes the root and every event folder under it. Only files
   matching its own name pattern are touched.
 - `utils/logger.py` — `get_logger(name)` per module; `configure_logging(debug, log_dir, console)`
@@ -88,8 +100,8 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   tried again `REPLACE_ATTEMPTS` times while another program holds the file).
 
 ## Entry points
-- `__main__.py` — `InvisibleFriendApp(config_path, paths, event)` wires `Config` → `PairValidator`
-  → `SecretSantaService` → `DrawHistory` (the event's folder) and draws the event's `players`. `run(send, output_path, hide_draw, again)`: refuse a
+- `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)` wires `Config` → `PairValidator`
+  → `SecretSantaService` → `DrawHistory` (the event's folder) and draws the event's `players` avoiding `previous_draws()`; `overlap` keeps what had to give way (a WARNING with no names). `run(send, output_path, hide_draw, again)`: refuse a
   second draw for the same exchange (`AlreadySentError`, unless `again`) → generate → print (skipped
   under `hide_draw`) → save JSON and simulate, or `deliver()` for real. `deliver(assignments, progress,
   output_path)` saves the JSON and archives the draw once signed in and before the first email, then
@@ -101,8 +113,9 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   aside as `settings.broken-<stamp>.yaml` and the window starts empty), validates and autosaves every
   edit (participants and whether they take part, restrictions with cascading renames/removals,
   gift, language, sender), manages the events (`event_summaries()`, `switch_event()`,
-  `create_event(name, copy_from)` — a deep copy —, `rename_event()` keeping the id, and
-  `delete_event()` with its history and last draw; never the last one), runs
+  `create_event(name, copy_from)` — a deep copy that `continues` the original —, `rename_event()` keeping the id, and
+  `delete_event()` with its history and last draw; never the last one), switches the rule about
+  earlier draws (`set_avoid_past_draws()`, `past_draws_note()`), runs
   the test draw (never sent, never archived), the email preview, the real send (a NEW draw through
   `InvisibleFriendApp.deliver`), the test email (`send_test_emails(progress, names)`:
   every player, or only the named ones; an empty list is refused, never "everyone"), the history `recipients()` (sorted,

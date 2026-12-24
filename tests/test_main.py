@@ -11,6 +11,7 @@ import smtplib
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from email import message_from_string, policy
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from invisible_friend.exceptions import (
 )
 from invisible_friend.history import Delivery, DrawHistory, DrawRecord
 from invisible_friend.paths import app_paths
+from invisible_friend.services.secret_santa import Overlap, overlap
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 
 MINIMAL_YAML = """
@@ -654,3 +656,67 @@ def test_the_refusal_is_one_of_the_projects_errors(environment: Path) -> None:
 
         with pytest.raises(AlreadySentError):
             app.run(send=True)
+
+
+def _yearly_draws(environment: Path, yaml: str, years: int) -> list[dict[str, str]]:
+    """What a real send draws each December, one year after another, oldest first."""
+    environment.write_text(yaml, encoding="utf-8")
+    draws = []
+    for year in range(2026, 2026 + years):
+        app = InvisibleFriendApp(environment, clock=lambda year=year: datetime(year, 12, 1))
+        app.history.prune()
+        with patch("smtplib.SMTP_SSL"):
+            app.run(send=True)
+        draws.append(dict(app.history.records()[0].assignments))
+    return draws
+
+
+def _yaml(people: int) -> str:
+    lines = [f"  - {{name: P{i}, email: p{i}@example.com}}\n" for i in range(people)]
+    return "participants:\n" + "".join(lines)
+
+
+def test_whoever_met_last_year_does_not_meet_this_year(environment: Path) -> None:
+    """Seven people avoid the draw before, in both directions, every year."""
+    draws = _yearly_draws(environment, _yaml(7), years=8)
+
+    for before, after in zip(draws, draws[1:], strict=False):
+        assert overlap(after, [before]) is Overlap.NONE
+
+
+def test_a_bigger_group_also_avoids_the_year_before_last(environment: Path) -> None:
+    """Nine people look two draws back, although records last a year on their own."""
+    draws = _yearly_draws(environment, _yaml(9), years=6)
+
+    for i in range(2, len(draws)):
+        assert overlap(draws[i], draws[i - 2 : i]) is Overlap.NONE
+
+
+def test_with_the_rule_off_a_pair_may_repeat(environment: Path) -> None:
+    """Two people whose only draw is the same one: allowed, and nothing to warn about."""
+    environment.write_text("avoid_past_draws: false\n" + _yaml(3), encoding="utf-8")
+    app = InvisibleFriendApp(environment)
+    with patch("smtplib.SMTP_SSL"):
+        app.run(send=True)
+    last = app.history.records()[0].assignments
+
+    kinds = {
+        overlap({a.name: b.name for a, b in app.generate_assignments().items()}, [last])
+        for _ in range(60)
+    }
+
+    assert kinds == {Overlap.REPEATED, Overlap.SWAPPED}
+    assert app.overlap is Overlap.NONE
+
+
+def test_giving_the_rule_up_is_said_without_naming_anybody(
+    environment: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Three people can only swap places; who does is part of the secret."""
+    with caplog.at_level(logging.INFO, logger=PACKAGE_LOGGER):
+        _yearly_draws(environment, MINIMAL_YAML, years=2)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "earlier draw" in warnings[0]
+    assert not any(name in warnings[0] for name in ("Alice", "Bob", "Charlie"))

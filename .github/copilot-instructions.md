@@ -5,8 +5,9 @@
 Secret Santa (Amigo Invisible) organiser in **Python**: a Tkinter window and a CLI sharing one
 settings file. It keeps separate **events** (Christmas, Epiphany...), each with its own
 participants (who may sit a draw out), restrictions, gift details and history; it generates the
-assignment as a single cycle, emails each participant their assigned person over Gmail SMTP and
-archives every real send for a year. Packaged app under
+assignment as a single cycle that avoids the pairs of the event's last draws, emails each participant
+their assigned person over Gmail SMTP and archives every real send for a year (longer if the next
+draw must avoid it). Packaged app under
 `src/invisible_friend/`; the executable is built with PyInstaller.
 
 ## Always Remember
@@ -54,19 +55,22 @@ ruff check . ; mypy src           # lint + types
   `language`; a legacy single-event file still loads);
   `save_settings()` / `write_credentials()`; anything malformed → `ConfigError`.
 - `models.py` — `Person` (equality/hash **by name**, `active`), `Assignment`, `GiftDetails`,
-  `EventData` (`players`, `shared_addresses()`), `ConfigData`,
+  `EventData` (`players`, `shared_addresses()`, `avoid_past_draws`, `continues`), `ConfigData`,
   `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` + `ConfigError` / `EmailError` / `ValidationError` /
   `AssignmentError` and their subclasses, `AlreadySentError`.
-- `validators.py` — `PairValidator`: symmetric restrictions, `validate_cycle()` (wrap-around too).
+- `validators.py` — `PairValidator`: symmetric restrictions, `validate_cycle()` (wrap-around too),
+  `avoiding()` (a stricter copy, for earlier draws).
 - `services/secret_santa.py` — shuffle + cycle up to `max_attempts`, then a bounded systematic
-  search (`ImpossibleDrawError` only when proven); returned in the participants' order.
+  search (`ImpossibleDrawError` only when proven); returned in the participants' order. `previous`
+  draws are avoided both ways, then allow swaps, then repeats (`Overlap`); restrictions never yield.
 - `services/email_service.py` — one SMTP session per batch: `send_assignments()`,
   `send_test_emails()` (progress, `on_delivery`, `on_session`), `check_login()`; opening the
   session raises `ServerUnreachableError` / `LoginRejectedError`.
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
-  delivery, resend updates, `current(gift)`, pruned after a year.
+  delivery, resend updates, `current(gift)`, `previous()` / `previous_draws()` (what a new draw
+  avoids), pruned after a year unless the next draw needs them.
 - `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes).
 - `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
   a second draw for the same exchange needs `--again`) + CLI.
@@ -79,5 +83,5 @@ ruff check . ; mypy src           # lint + types
 - Window logic lives in `GuiController` (tested without Tk); colours and fonts come from `theme.py`.
 - Raise the project's own exceptions, chained with `raise ... from e`. Layering points downward only.
 - **Domain invariants**: single cycle, no fixed points, everyone gives and receives once, symmetric
-  restrictions; a resend reuses the archived draw. Only the open event's active people are drawn
+  restrictions; earlier draws may give way (said without names), restrictions never; a resend reuses the archived draw. Only the open event's active people are drawn
   and emailed. Assert invariants over many runs.

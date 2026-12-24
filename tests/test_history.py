@@ -1,10 +1,17 @@
-"""Tests for DrawHistory: dated records of the draws that were sent, kept for a year."""
+"""Tests for DrawHistory: dated records of the draws that were sent, and how long they last."""
 
 from datetime import datetime
 from pathlib import Path
 
-from invisible_friend.history import Delivery, DrawHistory, one_year_before, prune_all
-from invisible_friend.models import GiftDetails
+from invisible_friend.history import (
+    Delivery,
+    DrawHistory,
+    previous_draws,
+    prune_all,
+    years_before,
+)
+from invisible_friend.models import ConfigData, EventData, GiftDetails, Person
+from invisible_friend.paths import app_paths
 
 DRAW = {"Alice": "Bob", "Bob": "Charlie", "Charlie": "Alice"}
 
@@ -54,8 +61,8 @@ def test_records_come_back_newest_first_with_their_data(tmp_path: Path) -> None:
     assert records[1].assignments == DRAW
 
 
-def test_prune_removes_only_the_draws_older_than_a_year(tmp_path: Path) -> None:
-    """Last Christmas stays; the one before goes."""
+def test_prune_removes_the_draws_older_than_a_year(tmp_path: Path) -> None:
+    """Last Christmas stays; the one before, which the next draw does not avoid, goes."""
     clock = Clock(datetime(2024, 12, 20, 12, 0, 0))
     history = DrawHistory(tmp_path, clock)
     old = history.archive(DRAW, sent=3, failed=0, language="es").path
@@ -110,7 +117,7 @@ def test_a_missing_history_folder_is_an_empty_history(tmp_path: Path) -> None:
 
 def test_prune_all_cleans_every_event_folder(tmp_path: Path) -> None:
     """Each event keeps its own folder; all of them, and the root, are pruned."""
-    clock = Clock(datetime(2024, 12, 20, 12, 0, 0))
+    clock = Clock(datetime(2023, 12, 20, 12, 0, 0))
     old = [
         DrawHistory(folder, clock).archive(DRAW, sent=3, failed=0, language="es").path
         for folder in (tmp_path, tmp_path / "navidad", tmp_path / "reyes")
@@ -150,9 +157,9 @@ def test_clear_keeps_a_file_it_did_not_write(tmp_path: Path) -> None:
     assert [path.name for path in folder.iterdir()] == ["notes.txt"]
 
 
-def test_one_year_before_the_leap_day_is_the_28th() -> None:
+def test_years_before_the_leap_day_is_the_28th() -> None:
     """29 February has no counterpart in the previous year."""
-    assert one_year_before(datetime(2028, 2, 29, 8, 30)) == datetime(2027, 2, 28, 8, 30)
+    assert years_before(datetime(2028, 2, 29, 8, 30)) == datetime(2027, 2, 28, 8, 30)
 
 
 def _deliveries(moment: datetime, failed: tuple[str, ...] = ()) -> dict[str, Delivery]:
@@ -240,3 +247,135 @@ def test_the_current_draw_is_the_last_one_since_the_exchange(tmp_path: Path) -> 
 
     clock.moment = datetime(2026, 12, 25)
     assert history.current(gift) is None
+
+
+def _archive(history: DrawHistory, clock: Clock, *moments: datetime) -> list[Path]:
+    paths = []
+    for moment in moments:
+        clock.moment = moment
+        paths.append(history.archive(DRAW, language="es").path)
+    return paths
+
+
+def test_prune_keeps_the_draw_the_next_one_has_to_avoid(tmp_path: Path) -> None:
+    """Drawn on the 1st, next year on the 20th: over a year old, but still needed."""
+    clock = Clock(datetime(2025, 12, 1))
+    history = DrawHistory(tmp_path, clock)
+    (last_year,) = _archive(history, clock, datetime(2025, 12, 1))
+
+    clock.moment = datetime(2026, 12, 20)
+    assert history.prune() == []
+
+    clock.moment = datetime(2027, 12, 2)
+    assert history.prune() == [last_year], "nobody drew again: it does not stay for ever"
+
+
+def test_prune_forgets_a_draw_that_was_replaced(tmp_path: Path) -> None:
+    """Drawn twice for one Christmas: only the second one counts for the next."""
+    clock = Clock(datetime(2025, 12, 1))
+    history = DrawHistory(tmp_path, clock)
+    replaced, _valid = _archive(history, clock, datetime(2025, 12, 1), datetime(2025, 12, 3))
+
+    clock.moment = datetime(2026, 12, 20)
+
+    assert history.prune() == [replaced]
+
+
+def test_prune_keeps_more_draws_for_a_bigger_group(tmp_path: Path) -> None:
+    """Nine people avoid the last two draws, so both of them stay."""
+    clock = Clock(datetime(2023, 12, 1))
+    history = DrawHistory(tmp_path, clock)
+    big = {f"P{i}": f"P{(i + 1) % 9}" for i in range(9)}
+    paths = []
+    for year in (2023, 2024, 2025):
+        clock.moment = datetime(year, 12, 1)
+        paths.append(history.archive(big, language="es").path)
+
+    clock.moment = datetime(2026, 12, 10)
+
+    assert history.prune() == [paths[0]]
+
+
+def test_the_previous_draws_are_the_last_ones_whose_exchange_is_over(tmp_path: Path) -> None:
+    """Newest first, one per exchange, and the one being replaced at the end."""
+    clock = Clock(datetime(2024, 12, 1))
+    history = DrawHistory(tmp_path, clock)
+    first, _replaced, second, current = _archive(
+        history,
+        clock,
+        datetime(2024, 12, 1),
+        datetime(2025, 12, 1),
+        datetime(2025, 12, 5),
+        datetime(2026, 12, 1),
+    )
+
+    assert [r.path for r in history.previous(2)] == [second, first, current]
+    assert [r.path for r in history.previous(1)] == [second, current]
+    clock.moment = datetime(2026, 12, 25)
+    assert [r.path for r in history.previous(1)] == [current]
+
+
+def test_a_copied_event_carries_on_from_the_original(tmp_path: Path) -> None:
+    """Only from what the original had sent before the copy's own first draw."""
+    clock = Clock(datetime(2025, 12, 1))
+    original = DrawHistory(tmp_path / "navidad-2025", clock)
+    (inherited,) = _archive(original, clock, datetime(2025, 12, 1))
+    copy = DrawHistory(tmp_path / "navidad-2026", clock)
+
+    clock.moment = datetime(2026, 12, 1)
+    assert [r.path for r in copy.previous(2, [original])] == [inherited]
+
+    (own,) = _archive(copy, clock, datetime(2026, 12, 1))
+    _archive(original, clock, datetime(2026, 12, 10))
+    clock.moment = datetime(2027, 12, 1)
+    assert [r.path for r in copy.previous(2, [original])] == [own, inherited]
+
+
+def _event(event_id: str, names: str, **values: str | bool | None) -> EventData:
+    people = [Person(name, f"{name.lower()}@example.com") for name in names.split()]
+    return EventData(event_id, event_id, people, **values)  # type: ignore[arg-type]
+
+
+def test_the_open_event_avoids_its_own_draws_only() -> None:
+    """Epiphany knows nothing of Christmas, unless it was made as its copy."""
+    paths, clock = app_paths(), Clock(datetime(2025, 12, 1))
+    DrawHistory(paths.event_history_dir("navidad"), clock).archive(DRAW, language="es")
+    clock.moment = datetime(2026, 12, 1)
+    names = "Alice Bob Charlie"
+
+    def avoided(active: str, **values: str | bool | None) -> list[dict[str, str]]:
+        events = [_event("navidad", names), _event("reyes", names, **values)]
+        return previous_draws(ConfigData(events, active), paths, clock)
+
+    assert avoided("navidad") == [DRAW]
+    assert avoided("reyes") == []
+    assert avoided("reyes", continues="navidad") == [DRAW]
+    assert avoided("reyes", continues="navidad", avoid_past_draws=False) == []
+
+
+def test_somebody_renamed_is_found_by_their_address() -> None:
+    """Bob is Bobby now, with the same mailbox: he still cannot get Charlie again."""
+    paths, moment = app_paths(), datetime(2025, 12, 1)
+    clock = Clock(moment)
+    DrawHistory(paths.event_history_dir("navidad"), clock).archive(
+        DRAW, language="es", deliveries=_deliveries(moment)
+    )
+    clock.moment = datetime(2026, 12, 1)
+    event = _event("navidad", "Alice Charlie")
+    event.participants.append(Person("Bobby", "BOB@example.com"))
+
+    assert previous_draws(ConfigData([event], "navidad"), paths, clock) == [
+        {"Alice": "Bobby", "Bobby": "Charlie", "Charlie": "Alice"}
+    ]
+
+
+def test_a_shared_mailbox_does_not_rename_anybody() -> None:
+    """Two new names at Bob's old address: nobody can tell which one he is."""
+    paths, moment = app_paths(), datetime(2025, 12, 1)
+    clock = Clock(moment)
+    record = DrawHistory(paths.event_history_dir("navidad"), clock).archive(
+        DRAW, language="es", deliveries=_deliveries(moment)
+    )
+    people = [Person("Zoe", "bob@example.com"), Person("Yan", "bob@example.com")]
+
+    assert record.with_current_names(people) == DRAW

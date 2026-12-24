@@ -105,3 +105,17 @@ def test_get_restrictions_returns_sorted_tuples(validator: PairValidator) -> Non
         ("Alice", "Bob"),
         ("Charlie", "Diana"),
     ]
+
+
+def test_avoiding_draws_forbids_their_pairs_without_changing_the_original() -> None:
+    """Both ways for the strict ones, in the same direction only for the others."""
+    alice, bob, charlie = (Person(n, f"{n.lower()}@example.com") for n in ("Alice", "Bob", "Cid"))
+    validator = PairValidator([])
+
+    stricter = validator.avoiding([{"Alice": "Bob"}], [{"Bob": "Cid"}])
+
+    assert not stricter.is_valid_pair(alice, bob)
+    assert not stricter.is_valid_pair(bob, alice)
+    assert not stricter.is_valid_pair(bob, charlie)
+    assert stricter.is_valid_pair(charlie, bob), "swapping places is allowed one way"
+    assert validator.is_valid_pair(alice, bob)

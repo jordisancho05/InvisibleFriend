@@ -21,6 +21,8 @@
   prove this holds.
 - Restrictions stay **symmetric** (`frozenset`): a rule that treats `A-B` differently from `B-A` is a
   bug, not a feature.
+  The only one-way pairs are those of earlier draws (`PairValidator.one_way`), and only once no draw
+  avoids them both ways. They may give way; a restriction never does.
 - A stricter rule can make the problem unsatisfiable — the `AssignmentError` path must stay reachable
   and tested, the shuffles must remain bounded by `max_attempts` and the search by `SEARCH_LIMIT`.
   `ImpossibleDrawError` is only for a proven impossibility.

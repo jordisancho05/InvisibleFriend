@@ -5,19 +5,22 @@ One JSON file per draw, named after the moment it was made down to the second
 whom, a record keeps how each person's email went (address, delivered or not,
 when) and the gift details and language it was written with, so a resend can
 reproduce the original email. ``prune()`` removes the records older than a
-year; the command line and the window call it on start-up. Only files whose
-name this module would write are ever read, rewritten or deleted.
+year, except the ones the next draw still has to avoid (see
+``previous_draws()``); the command line and the window call it on start-up. Only
+files whose name this module would write are ever read, rewritten or deleted.
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from invisible_friend.exceptions import InvisibleFriendError, ValidationError
-from invisible_friend.models import GiftDetails
+from invisible_friend.models import ConfigData, GiftDetails, Person
+from invisible_friend.paths import AppPaths
+from invisible_friend.services.secret_santa import draws_to_avoid
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import get_logger
 
@@ -50,6 +53,31 @@ class DrawRecord:
     deliveries: dict[str, Delivery] = field(default_factory=dict)
     gift: GiftDetails | None = None
 
+    def exchange(self) -> date:
+        """The day the gifts of this draw were (or will be) exchanged."""
+        return (self.gift or GiftDetails()).next_exchange(self.created.date())
+
+    def with_current_names(self, people: Iterable[Person]) -> dict[str, str]:
+        """
+        The draw with the names people have now: a renamed person is found by address.
+
+        Somebody who is in the list neither by name nor by address keeps the old name.
+        """
+        by_address: dict[str, list[str]] = {}
+        listed = set()
+        for person in people:
+            listed.add(person.name)
+            if person.name not in self.assignments:
+                by_address.setdefault(person.email.casefold(), []).append(person.name)
+
+        def current(name: str) -> str:
+            if name in listed or name not in self.deliveries:
+                return name
+            candidates = by_address.get(self.deliveries[name].email.casefold(), [])
+            return candidates[0] if len(candidates) == 1 else name
+
+        return {current(giver): current(taker) for giver, taker in self.assignments.items()}
+
     def undelivered(self) -> list[str]:
         """The givers whose email is not known to have gone out, alphabetically."""
         return sorted(
@@ -62,8 +90,28 @@ class DrawRecord:
         )
 
 
+def previous_draws(
+    data: ConfigData, paths: AppPaths, clock: Callable[[], datetime] = datetime.now
+) -> list[dict[str, str]]:
+    """
+    The draws the open event's next one must not repeat (giver name -> receiver name).
+
+    They come from its own history and from the events it was copied from. How many
+    depends on how many people play: see `draws_to_avoid`. None at all when the
+    event has the rule turned off.
+    """
+    if not data.event.avoid_past_draws:
+        return []
+    history = DrawHistory(paths.event_history_dir(data.event.id), clock)
+    earlier = [DrawHistory(paths.event_history_dir(id_), clock) for id_ in data.earlier_events()]
+    return [
+        record.with_current_names(data.event.participants)
+        for record in history.previous(draws_to_avoid(len(data.event.players)), earlier)
+    ]
+
+
 def prune_all(root: Path, clock: Callable[[], datetime] = datetime.now) -> list[Path]:
-    """Forget the draws older than a year in every event's history folder under `root`."""
+    """Prune every event's history folder under `root` (see `DrawHistory.prune`)."""
     removed = DrawHistory(root, clock).prune()
     if root.is_dir():
         for folder in sorted(path for path in root.iterdir() if path.is_dir()):
@@ -71,16 +119,16 @@ def prune_all(root: Path, clock: Callable[[], datetime] = datetime.now) -> list[
     return removed
 
 
-def one_year_before(moment: datetime) -> datetime:
-    """The same date and time one calendar year earlier (29 February becomes the 28th)."""
+def years_before(moment: datetime, years: int = 1) -> datetime:
+    """The same date and time some calendar years earlier (29 February becomes the 28th)."""
     try:
-        return moment.replace(year=moment.year - 1)
+        return moment.replace(year=moment.year - years)
     except ValueError:
-        return moment.replace(year=moment.year - 1, day=28)
+        return moment.replace(year=moment.year - years, day=28)
 
 
 class DrawHistory:
-    """Archives the draws that went out and forgets them after a year."""
+    """Archives the draws that went out and forgets them once they are of no more use."""
 
     def __init__(self, directory: Path, clock: Callable[[], datetime] = datetime.now) -> None:
         """
@@ -185,21 +233,64 @@ class DrawHistory:
         since = gift.last_exchange(self._clock().date())
         return next((record for record in self.records() if record.created.date() > since), None)
 
+    def valid_records(self) -> list[DrawRecord]:
+        """The records, newest first, without the draws replaced by another for that exchange."""
+        found = []
+        later: DrawRecord | None = None
+        for record in self.records():
+            if later is None or later.created.date() > record.exchange():
+                found.append(record)
+            later = record
+        return found
+
+    def previous(self, limit: int, earlier: Iterable["DrawHistory"] = ()) -> list[DrawRecord]:
+        """
+        The draws a new one must not repeat, the most important one first.
+
+        Args:
+            limit: How many past exchanges to look back
+            earlier: Histories of the events this one was copied from, the closest
+                first; each counts only up to the first draw of the one after it
+
+        Returns:
+            The draws of the last `limit` exchanges, newest first, and at the end the
+            one already sent for the coming exchange, which the new draw replaces
+        """
+        today = self._clock().date()
+        own = self.valid_records()
+        past = [record for record in own if record.exchange() < today]
+        replaced = [record for record in own if record.exchange() >= today]
+        first = own[-1].created if own else None
+        for history in earlier:
+            older = [r for r in history.valid_records() if first is None or r.created < first]
+            if older:
+                past += older
+                first = older[-1].created
+        return past[:limit] + replaced
+
     def prune(self) -> list[Path]:
         """
-        Delete the records made more than a year ago.
+        Delete the records made more than a year ago that the next draw will not need.
+
+        The ones it has to avoid (see `previous`) stay for as many more years as
+        exchanges it looks back, so a history nobody uses any more empties itself too.
 
         Returns:
             The files removed
         """
-        cutoff = one_year_before(self._clock())
-        removed = []
-        for created, path in self._dated_files():
-            if created < cutoff:
-                path.unlink(missing_ok=True)
-                removed.append(path)
+        now = self._clock()
+        cutoff = years_before(now)
+        old = [path for created, path in self._dated_files() if created < cutoff]
+        if not old:
+            return []
+        limit = draws_to_avoid(max((len(r.assignments) for r in self.valid_records()), default=0))
+        oldest = years_before(now, 1 + limit)
+        needed = {record.path for record in self.previous(limit) if record.created >= oldest}
+        removed = [path for path in old if path not in needed]
+        for path in removed:
+            path.unlink(missing_ok=True)
         if removed:
-            logger.info("Removed %s draw(s) older than a year from the history", len(removed))
+            logger.info("Removed %s old draw(s) from the history", len(removed))
         return removed
 
     def clear(self) -> None:

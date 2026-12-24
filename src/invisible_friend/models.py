@@ -159,6 +159,11 @@ class EventData:
     participants: list[Person] = field(default_factory=list)
     restrictions: list[list[str]] = field(default_factory=list)
     gift: GiftDetails = field(default_factory=GiftDetails)
+    # Id of the event this one was copied from: "Christmas 2027" carries on from
+    # "Christmas 2026", so its draws avoid the pairs of that one's.
+    continues: str | None = None
+    # Whether a new draw avoids the pairs of the earlier ones, besides the restrictions.
+    avoid_past_draws: bool = True
 
     @property
     def players(self) -> list[Person]:
@@ -204,6 +209,16 @@ class ConfigData:
     def event(self) -> EventData:
         """The open event."""
         return next((e for e in self.events if e.id == self.active_event), self.events[0])
+
+    def earlier_events(self) -> list[str]:
+        """Ids of the events the open one carries on from, the closest first."""
+        continues = {event.id: event.continues for event in self.events}
+        found: list[str] = []
+        previous = self.event.continues
+        while previous in continues and previous not in (self.event.id, *found):
+            found.append(previous)
+            previous = continues[previous]
+        return found
 
     @property
     def participants(self) -> list[Person]:

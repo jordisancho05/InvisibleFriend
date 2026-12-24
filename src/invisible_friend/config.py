@@ -32,8 +32,8 @@ from invisible_friend.utils.file_handler import FileHandler
 # The keys of the `gift` section are exactly the fields of GiftDetails.
 _GIFT_KEYS = tuple(f.name for f in fields(GiftDetails))
 # What one event holds; the same keys at the top level make the single-event layout.
-_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift")
-_EVENT_KEYS = ("id", "name", *_SINGLE_EVENT_KEYS)
+_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift", "avoid_past_draws")
+_EVENT_KEYS = ("id", "name", "continues", *_SINGLE_EVENT_KEYS)
 
 
 class Config:
@@ -113,8 +113,8 @@ class Config:
         events_raw = data.get("events")
         if events_raw is not None and any(key in data for key in _SINGLE_EVENT_KEYS):
             raise ConfigError(
-                "Use either an 'events' list or top-level participants, restrictions and gift, "
-                "not both"
+                "Use either an 'events' list or a single event's keys at the top level "
+                f"({', '.join(_SINGLE_EVENT_KEYS)}), not both"
             )
         if events_raw is None:
             name = Catalog(self._config.language).text("events.default_name")
@@ -156,13 +156,36 @@ class Config:
             if event_id in ids:
                 raise ConfigError(f"Duplicate event id: {event_id!r}")
             ids.add(event_id)
-            events.append(self._build_event(event_id, name, entry, prefix=f"Event {name!r}: "))
+            event = self._build_event(event_id, name, entry, prefix=f"Event {name!r}: ")
+            if entry.get("continues") not in (None, ""):
+                event.continues = str(entry["continues"])
+            events.append(event)
+        self._check_continued_events(events)
         return events
+
+    @staticmethod
+    def _check_continued_events(events: list[EventData]) -> None:
+        """`continues` must name another event of the list, never going round in circles."""
+        continues = {event.id: event.continues for event in events}
+        for event in events:
+            if event.continues is not None and event.continues not in continues:
+                raise ConfigError(
+                    f"Event {event.name!r}: 'continues' must be the id of another event, "
+                    f"got {event.continues!r}"
+                )
+        for event in events:
+            seen = {event.id}
+            previous = event.continues
+            while previous is not None:
+                if previous in seen:
+                    raise ConfigError(f"Event {event.name!r}: 'continues' leads back to itself")
+                seen.add(previous)
+                previous = continues[previous]
 
     def _build_event(
         self, event_id: str, name: str, section: dict[str, Any], prefix: str
     ) -> EventData:
-        """One event's gift, participants and restrictions; errors say which event."""
+        """One event's gift, people, restrictions and past draws rule; errors say which event."""
         try:
             gift = self._build_gift(section.get("gift"))
             participants_data = section.get("participants", [])
@@ -174,11 +197,16 @@ class Config:
             ]
             self._reject_duplicate_names(participants)
             restrictions = self._parse_restrictions(section.get("restrictions", []), participants)
+            avoid_past_draws = section.get("avoid_past_draws", True)
+            if not isinstance(avoid_past_draws, bool):
+                raise ConfigError("'avoid_past_draws' must be true or false")
         except ConfigError as e:
             if prefix:
                 raise ConfigError(f"{prefix}{e}") from e
             raise
-        return EventData(event_id, name, participants, restrictions, gift)
+        return EventData(
+            event_id, name, participants, restrictions, gift, avoid_past_draws=avoid_past_draws
+        )
 
     @staticmethod
     def _pick_event(events: list[EventData], saved: Any, requested: str | None) -> str:
@@ -404,10 +432,11 @@ _SettingsDumper.add_representer(_Pair, _represent_pair)
 
 
 def _event_document(event: EventData) -> dict[str, Any]:
-    """One event as YAML; `active: false` is written only for someone sitting this one out."""
+    """One event as YAML; `active`, `continues` and `avoid_past_draws` only when not the default."""
     return {
         "id": event.id,
         "name": event.name,
+        **({"continues": event.continues} if event.continues else {}),
         "gift": {
             "exchange_day": event.gift.exchange_day,
             "exchange_month": event.gift.exchange_month,
@@ -419,6 +448,7 @@ def _event_document(event: EventData) -> dict[str, Any]:
             for p in event.participants
         ],
         "restrictions": [_Pair(pair) for pair in event.restrictions],
+        **({} if event.avoid_past_draws else {"avoid_past_draws": False}),
     }
 
 

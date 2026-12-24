@@ -43,7 +43,7 @@ invisible-friend-gui                       # window script (no console on Window
 - `--send` stops when this exchange's draw already went out (`AlreadySentError`): resend it from the
   window's History, or add `--again` to give everybody a different person.
 - The JSON (`draws/<event>.json`), the history (`history/<event>/`, one file per real send,
-  pruned after a year) and the rotating `invisible_friend.log` live in the app data/log folders.
+  pruned after a year unless the next draw must avoid it) and the rotating `invisible_friend.log` live in the app data/log folders.
 - Without `--event` the CLI draws the event last opened in the window (`app.active_event`), or
   the first; only that event's people with `active` (the default) are drawn and emailed.
 - **The log never records who was drawn for whom unless you pass `--debug`**, and recipients are
