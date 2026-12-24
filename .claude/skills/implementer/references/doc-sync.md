@@ -17,6 +17,7 @@
 | `.claude/skills/references/common-workflows.md` | Recipes (YAML key / secret / assignment rule / text or language / window / CLI flag / build / version bump) |
 | `src/invisible_friend/locales/*.json` | Every user-facing text (window + emails), one file per language |
 | `build-local.ps1`, `build-local.bat`, `build-local.sh`, `.github/workflows/release.yml` | The executable build: PyInstaller flags and data files must match in all four |
+| `run.bat`, `run.sh`, `run.command`, `scripts/launch.py` | Opening the app without commands: the minimum Python must match `pyproject.toml` (tested) |
 | `.claude/skills/planner/references/*`, `.claude/skills/implementer/references/*`, `.claude/skills/pr-review/references/*` | Planning / execution / review mechanics |
 | `config/settings.example.yaml`, `.env.example` | Config templates — must list every key the code reads |
 | `CHANGELOG.md` | Released changes (Keep a Changelog) |

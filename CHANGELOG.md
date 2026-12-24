@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Launchers that need no commands**: `run.bat` (Windows), `run.command` (macOS) and `run.sh`
+  (Linux) open the window from the source code. They find Python 3.11 or higher — on Windows they
+  offer to install it — and `scripts/launch.py` creates the `.venv` and installs the app the first
+  time, after an update and when the folder was moved. A working `.venv` is never made again. They
+  are also the way in where Smart App Control blocks the unsigned executable.
+- **`.gitattributes`** fixes the line endings of the `.bat`, `.sh` and `.command` files, also in the
+  source `.zip` of a release.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

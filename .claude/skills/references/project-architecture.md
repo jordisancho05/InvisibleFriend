@@ -123,7 +123,8 @@ send in the event's history for a year. Sending is **opt-in**: the CLI simulates
   Skip), `gui/widgets.py` (`FlatButton`, `NavItem`, `table()`, `empty_hint()`, the animated
   `ChristmasHeader`, the window icon),
   `gui/theme.py` (`PALETTE`, `TEXT_PAIRS` checked at WCAG AA, `Fonts`, ttk "clam" styles).
-- Root: `main.py` and `gui.py` launchers; `build-local.ps1|bat|sh` and
+- Root: `run.bat|sh|command` find Python 3.11+ and call `scripts/launch.py`, which prepares `.venv`
+  and opens the window; `main.py` and `gui.py` launchers; `build-local.ps1|bat|sh` and
   `.github/workflows/release.yml` build the PyInstaller executable (`--add-data` for the locales,
   icon `assets/icon.ico` from `scripts/make_icon.py`) and release it when the version changes.
 
