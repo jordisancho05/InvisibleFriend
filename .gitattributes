@@ -1,0 +1,5 @@
+# Scripts keep the line endings their system needs, whoever checks them out and also in the
+# source .zip of each release: cmd.exe misreads labels with LF, and bash fails with CRLF.
+*.bat     text eol=crlf
+*.sh      text eol=lf
+*.command text eol=lf

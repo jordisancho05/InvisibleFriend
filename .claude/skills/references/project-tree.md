@@ -9,6 +9,7 @@ Pinvisiblefriend/
 ├── pyproject.toml            # Metadata + version (SemVer) + deps/extras (dev, build) + tool config
 ├── main.py                   # CLI launcher: `python main.py [--send [--again]] [--debug | --hide-draw] [--config P] [--event E] [--output P]`
 ├── gui.py                    # Window launcher: `python gui.py` (`pythonw gui.py`: no console)
+├── run.bat / .sh / .command  # For people: find Python 3.11+ and hand over to scripts/launch.py
 ├── build-local.ps1 / .bat / .sh  # Lint + tests, then PyInstaller one-file .exe + one-dir .zip
 ├── CHANGELOG.md              # Keep a Changelog format
 ├── README.md                 # User-facing docs
@@ -58,9 +59,11 @@ Pinvisiblefriend/
 │   ├── test_gui_controller.py  # The window's logic, no display needed
 │   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
 │   ├── test_gui_theme.py     # Every text/background pair clears WCAG AA (4.5:1)
+│   ├── test_launch.py        # scripts/launch.py, installing nothing and opening no window
 │   └── test_version.py
 ├── scripts/
 │   ├── demo.py               # Demonstration script (not production code)
+│   ├── launch.py             # Prepares .venv and opens the window; called by run.bat / .sh / .command
 │   └── make_icon.py          # Draws assets/icon.ico with no third-party library
 ├── .github/
 │   ├── copilot-instructions.md

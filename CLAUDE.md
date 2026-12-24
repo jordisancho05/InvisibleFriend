@@ -50,6 +50,7 @@ archives every real send in the event's history, kept for a year. Packaged app u
 python -m venv .venv; .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"          # editable install + dev tools
 python gui.py                     # the window (also: python -m invisible_friend.gui, invisible-friend-gui)
+.\run.bat                         # same, for people: finds Python, prepares .venv (also run.sh / run.command)
 python main.py                    # generate → print → save JSON → SIMULATE the emails
 python main.py --send             # actually send (and archive the draw)
 python main.py --debug            # also record the draw itself in the log file
@@ -129,7 +130,9 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `dialogs.py` (modal callback-driven windows), `tour.py` (guided tour), `widgets.py`
   (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
-- Root: `main.py` / `gui.py` launchers; `build-local.ps1|bat|sh` + `.github/workflows/release.yml`
+- Root: `run.bat|sh|command` (find Python 3.11+, no logic of their own) → `scripts/launch.py`
+  (standard library only: creates `.venv`, installs the app, opens the window; never remakes an
+  environment that works); `main.py` / `gui.py` launchers; `build-local.ps1|bat|sh` + `.github/workflows/release.yml`
   (PyInstaller, release on version bump); `scripts/make_icon.py` → `assets/icon.ico`.
 
 ## Conventions

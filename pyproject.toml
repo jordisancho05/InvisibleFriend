@@ -75,6 +75,8 @@ select = [
 # S105/S106: the credentials in the fixtures are fictional, like every other
 # piece of test data — the real ones live in the gitignored .env.
 "tests/*" = ["S101", "S105", "S106"]
+# S603: starting processes is this script's job, always with a fixed argv and this folder's paths.
+"scripts/launch.py" = ["S603"]
 
 [tool.mypy]
 python_version = "3.11"

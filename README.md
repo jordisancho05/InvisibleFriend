@@ -22,13 +22,41 @@ share the same settings.
 
 ---
 
-## 📥 Download and run (Windows)
+## 📥 Download and run
 
-1. Download the latest release from GitHub → **Releases**:
-   - `InvisibleFriend-vX.Y.Z.exe` — a single executable: download and run.
-   - `InvisibleFriend-vX.Y.Z-onedir.zip` — a folder; starts faster (unzip and run the `.exe` inside).
-2. The first start opens a **guided tour** of every section. Skip it whenever you like; Settings
-   replays it.
+The first start opens a **guided tour** of every section. Skip it whenever you like; Settings
+replays it.
+
+### Windows: the executable
+
+Download the latest release from GitHub → **Releases**:
+
+- `InvisibleFriend-vX.Y.Z.exe` — a single executable: download and run.
+- `InvisibleFriend-vX.Y.Z-onedir.zip` — a folder; starts faster (unzip and run the `.exe` inside).
+
+The executable is not signed, so a Windows 11 with **Smart App Control** on blocks it, with no
+exception for a single program. Use the launcher below there.
+
+### Windows, macOS and Linux: the launcher
+
+No commands and nothing to set up by hand: it opens the same window from the source code.
+
+1. Download **Source code (zip)** from the same release and extract **all** of it to a folder.
+2. Open the launcher for your system:
+
+| System | Open | If Python 3.11 or higher is missing |
+|--------|------|-------------------------------------|
+| Windows | `run.bat`, with a double click | It offers to install it, only for your user |
+| macOS | `run.command`, with a double click | It says where to download it |
+| Linux | `./run.sh`, in a terminal | It shows the command that installs it |
+
+The first time it prepares the app in a `.venv` folder next to it, which needs Internet and may
+take a minute. After that it opens straight away, and it prepares itself again if you update the
+app or move the folder.
+
+> **Blocked because it was downloaded?** Allow it only if you trust where you got it. On Windows,
+> before extracting: right click on the `.zip` → **Properties** → **Unblock**. On macOS: **System
+> Settings** → **Privacy & Security** → **Open Anyway**, or run `bash run.sh` in a terminal.
 
 ---
 
@@ -87,6 +115,8 @@ program:
 ---
 
 ## 🚀 Install from source
+
+To develop the app or use its command line; just to open the window, the launcher above does it all.
 
 Requires **Python 3.11 or higher** with Tkinter (on Linux: `sudo apt install python3-tk`).
 

@@ -24,6 +24,7 @@ python gui.py                              # the window writes settings.yaml and
 ```powershell
 python gui.py                              # the window
 python -m invisible_friend.gui             # same
+.\run.bat                                  # same, preparing Python and .venv if needed (run.sh / run.command)
 python main.py                             # generate → print → save JSON → SIMULATE the emails
 python main.py --send                      # actually send over SMTP and archive the draw
 python main.py --debug                     # also record the draw itself in the log file

@@ -36,6 +36,7 @@ archives every real send for a year. Packaged app under
 ```powershell
 pip install -e ".[dev]"          # editable install + dev tools
 python gui.py                     # the window
+.\run.bat                         # same, for people: finds Python, prepares .venv (also run.sh / run.command)
 python main.py                    # generate → print → save JSON → SIMULATE the emails
 python main.py --send             # actually send (and archive the draw)
 python main.py --debug            # also record the draw itself in the log file
