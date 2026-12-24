@@ -14,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 from collections.abc import Iterator
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -519,3 +520,51 @@ def test_saving_somebody_elses_address_is_pointed_out(app: SantaApp) -> None:
     expected = app.t("gui.saved_shared", name="Diana", others="Alice")
     assert app.status.cget("text") == expected
     assert len(app.controller.data.participants) == len(PEOPLE) + 1
+
+
+def _texts(widget: tk.Misc) -> list[str]:
+    """Every text shown under a widget."""
+    own = [str(widget.cget("text"))] if "text" in widget.keys() else []  # noqa: SIM118 - Tk
+    return own + [text for child in widget.winfo_children() for text in _texts(child)]
+
+
+def test_the_earlier_draws_rule_has_its_switch(app: SantaApp) -> None:
+    """Restrictions: untick it and it is saved, with a note that says it is off."""
+    app.show("restrictions")
+    assert app.avoid_past.get()
+    assert app.t("gui.past_draws_none") in _texts(app.root)
+
+    app.avoid_past.set(False)
+    app.toggle_past_draws()
+
+    assert not app.controller.data.event.avoid_past_draws
+    assert not app.avoid_past.get()
+    assert app.t("gui.past_draws_off") in _texts(app.root)
+
+
+def test_a_draw_that_had_to_swap_somebody_says_so(
+    root: tk.Tk, app: SantaApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three people, second year: the message after sending carries the warning."""
+    app.controller.save_sender("sender@gmail.com", "app-password")
+    with patch("smtplib.SMTP_SSL"):
+        GuiController(app_paths(), lambda: datetime(2026, 12, 1)).send()
+        later = SantaApp(root, GuiController(app_paths(), lambda: datetime(2027, 12, 1)))
+        shown: list[str] = []
+        monkeypatch.setattr(later, "report", lambda text, ok=False: shown.append(text))
+        later.finish("sent", later.controller.send())
+
+    assert len(shown) == 1
+    assert later.t("gui.sent_swapped") in shown[0]
+
+
+def test_the_switch_is_never_pushed_out_of_a_low_window(app: SantaApp) -> None:
+    """Packed before the list, so the list is what gives up its height."""
+    app.show("restrictions")
+    pairs = app.restriction_tree.master
+    packed = pairs.master.pack_slaves()
+
+    panel = next(w for w in packed if app.t("gui.avoid_past_draws") in _texts(w))
+
+    assert panel.pack_info()["side"] == "bottom"
+    assert packed.index(panel) < packed.index(pairs)

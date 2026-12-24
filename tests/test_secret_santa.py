@@ -13,7 +13,13 @@ import pytest
 from invisible_friend.exceptions import AssignmentError, ImpossibleDrawError
 from invisible_friend.models import Person
 from invisible_friend.services import secret_santa
-from invisible_friend.services.secret_santa import SecretSantaService
+from invisible_friend.services.secret_santa import (
+    GUESSABLE_PLAYERS,
+    Overlap,
+    SecretSantaService,
+    draws_to_avoid,
+    overlap,
+)
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 from invisible_friend.validators import PairValidator
 
@@ -263,3 +269,127 @@ def test_the_search_logs_nobody(caplog: pytest.LogCaptureFixture) -> None:
         service.generate_assignments(_people(6))
 
     assert not any(f"P{i}" in record.getMessage() for record in caplog.records for i in range(6))
+
+
+def _cycle(*ids: int) -> dict[str, str]:
+    """An earlier draw in which each person gave to the next one."""
+    return {f"P{a}": f"P{b}" for a, b in zip(ids, (*ids[1:], ids[0]), strict=True)}
+
+
+def _names(service: SecretSantaService, count: int, previous: list[dict[str, str]]) -> dict:
+    return service.get_formatted_assignments(service.generate_assignments(_people(count), previous))
+
+
+@pytest.mark.parametrize(
+    ("players", "draws"), [(2, 1), (5, 1), (8, 1), (9, 2), (12, 2), (13, 3), (17, 4)]
+)
+def test_more_players_look_further_back(players: int, draws: int) -> None:
+    """Each draw takes two options from everybody: together, no more than half of them."""
+    assert draws_to_avoid(players) == draws
+    if players >= 5:
+        assert 2 * draws <= (players - 1) / 2
+
+
+@pytest.mark.parametrize("max_attempts", [100, 0], ids=["shuffling", "searching"])
+def test_earlier_pairs_do_not_meet_again(max_attempts: int) -> None:
+    """Neither the same way nor the other way round."""
+    service = SecretSantaService(PairValidator([["P0", "P2"]]), max_attempts)
+    previous = [_cycle(*range(9)), _cycle(0, 3, 6, 1, 4, 7, 2, 5, 8)]
+
+    for _ in range(REPETITIONS):
+        draw = _names(service, 9, previous)
+
+        assert overlap(draw, previous) is Overlap.NONE
+        assert draw["P0"] != "P2"
+        assert draw["P2"] != "P0"
+
+
+def test_four_people_can_only_swap_places() -> None:
+    """No draw avoids every pair, so the receiver gives to their giver: never a repeat."""
+    service = SecretSantaService(PairValidator([]))
+    previous = [_cycle(0, 1, 2, 3)]
+
+    for _ in range(REPETITIONS):
+        assert overlap(_names(service, 4, previous), previous) is Overlap.SWAPPED
+
+
+def test_the_restrictions_never_give_way() -> None:
+    """With them only two draws exist, both already made: one repeats, no restriction breaks."""
+    service = SecretSantaService(PairValidator([["P0", "P2"], ["P1", "P3"]]))
+    previous = [_cycle(0, 1, 2, 3), _cycle(3, 2, 1, 0)]
+
+    for _ in range(REPETITIONS):
+        draw = _names(service, 4, previous)
+
+        assert overlap(draw, previous) is Overlap.REPEATED
+        assert draw["P0"] != "P2"
+        assert draw["P1"] != "P3"
+
+
+def test_the_most_important_draw_is_given_up_last() -> None:
+    """Six people cannot avoid three draws: the first of the list is still avoided."""
+    service = SecretSantaService(PairValidator([]))
+    first = _cycle(0, 1, 2, 3, 4, 5)
+    previous = [first, _cycle(0, 1, 2, 3, 5, 4), _cycle(0, 1, 2, 4, 3, 5)]
+
+    for _ in range(REPETITIONS):
+        draw = _names(service, 6, previous)
+
+        assert overlap(draw, [first]) is Overlap.NONE
+        assert overlap(draw, previous) is not Overlap.NONE
+
+
+def test_an_impossible_draw_is_still_impossible_with_earlier_ones() -> None:
+    """Giving up the earlier draws does not hide that the restrictions are to blame."""
+    service = SecretSantaService(PairValidator([["P0", "P1"]]))
+
+    with pytest.raises(ImpossibleDrawError):
+        service.generate_assignments(_people(2), [_cycle(0, 1)])
+
+
+def test_people_who_left_do_not_matter() -> None:
+    """An earlier draw may name people who no longer take part."""
+    service = SecretSantaService(PairValidator([]))
+
+    draw = _names(service, 5, [{"P0": "Zoe", "Zoe": "P1", "P1": "P0"}])
+
+    assert draw["P0"] != "P1"
+    assert draw["P1"] != "P0"
+
+
+def test_the_search_agrees_with_trying_every_order_one_way() -> None:
+    """The same, when some pairs are forbidden in one direction only."""
+    rng = random.Random(2027)  # noqa: S311 - reproducible test cases
+    for _ in range(150):
+        people = _people(rng.randint(2, 6))
+        one_way = {
+            (a.name, b.name) for a, b in itertools.permutations(people, 2) if rng.random() < 0.45
+        }
+        validator = PairValidator([])
+        validator.one_way = one_way
+        possible = any(
+            validator.validate_cycle([people[0], *rest])
+            for rest in itertools.permutations(people[1:])
+        )
+        service = SecretSantaService(validator, max_attempts=0)
+
+        try:
+            assignments = service.generate_assignments(people)
+        except ImpossibleDrawError:
+            assert not possible, one_way
+        else:
+            assert possible, one_way
+            assert all(validator.is_valid_pair(a, b) for a, b in assignments.items())
+
+
+@pytest.mark.parametrize("players", range(3, 8))
+def test_a_small_group_can_guess_the_next_draw(players: int) -> None:
+    """GUESSABLE_PLAYERS is where avoiding the last draw leaves two possible ones or fewer."""
+    previous = _cycle(*range(players))
+    levels: dict[Overlap, int] = dict.fromkeys(Overlap, 0)
+    for rest in itertools.permutations(range(1, players)):
+        levels[overlap(_cycle(0, *rest), [previous])] += 1
+
+    possible = levels[Overlap.NONE] or levels[Overlap.SWAPPED]
+
+    assert (possible <= 2) == (players <= GUESSABLE_PLAYERS)

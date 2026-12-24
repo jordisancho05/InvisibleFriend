@@ -26,7 +26,13 @@ from invisible_friend.exceptions import (
     ImpossibleDrawError,
     InvisibleFriendError,
 )
-from invisible_friend.history import Delivery, DrawHistory, DrawRecord, prune_all
+from invisible_friend.history import (
+    Delivery,
+    DrawHistory,
+    DrawRecord,
+    previous_draws,
+    prune_all,
+)
 from invisible_friend.i18n import available_languages
 from invisible_friend.models import (
     ConfigData,
@@ -38,6 +44,7 @@ from invisible_friend.models import (
 )
 from invisible_friend.paths import AppPaths
 from invisible_friend.services.email_service import EmailService
+from invisible_friend.services.secret_santa import GUESSABLE_PLAYERS, Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import get_logger
@@ -51,6 +58,13 @@ _LEAP_YEAR = 2024
 # Window-only state (has the tutorial been seen? how did the test emails go?), kept
 # apart from settings.yaml, which the command line shares.
 WINDOW_STATE = "window.json"
+
+# What the test draw's step says, by how much it had to repeat the earlier draws.
+_TEST_DRAW_TEXTS = {
+    Overlap.NONE: "gui.step_test_draw_done",
+    Overlap.SWAPPED: "gui.step_test_draw_swapped",
+    Overlap.REPEATED: "gui.step_test_draw_repeated",
+}
 
 # A test email proves that an address works for this time, not for ever.
 CHECK_DAYS = 90
@@ -72,6 +86,7 @@ class SendResult:
     sent: int
     failed: int
     record: Path
+    overlap: Overlap = Overlap.NONE
 
 
 @dataclass(frozen=True)
@@ -134,7 +149,7 @@ class GuiController:
 
     def __init__(self, paths: AppPaths, clock: Callable[[], datetime] = datetime.now) -> None:
         """
-        Load the settings and forget the draws older than a year.
+        Load the settings and forget the draws that are too old to matter.
 
         Args:
             paths: The app folders
@@ -147,6 +162,8 @@ class GuiController:
         self.data = self._load()
         # The last test draw: shown to the organiser, never the one that is sent.
         self.test_draw: dict[str, str] | None = None
+        # How much that test draw had to repeat the earlier ones.
+        self.test_overlap = Overlap.NONE
         prune_all(paths.history_dir, clock)
 
     @property
@@ -291,6 +308,22 @@ class GuiController:
         ]
         self._draw_changed()
 
+    def set_avoid_past_draws(self, avoid: bool) -> None:
+        """Turn on or off, for this event, that a draw avoids the earlier ones' pairs."""
+        self.data.event.avoid_past_draws = avoid
+        self._draw_changed()
+
+    def past_draws_note(self) -> tuple[str, dict[str, object]]:
+        """What that rule does to the next draw, as a catalogue key and its values."""
+        event = self.data.event
+        if not event.avoid_past_draws:
+            return "gui.past_draws_off", {}
+        count = len(previous_draws(self.data, self.paths, self._clock))
+        if not count:
+            return "gui.past_draws_none", {}
+        few = len(event.players) <= GUESSABLE_PLAYERS
+        return "gui.past_draws_few" if few else "gui.past_draws_count", {"count": count}
+
     # -- gift, language ------------------------------------------------------
 
     def set_gift(
@@ -357,7 +390,8 @@ class GuiController:
         Args:
             name: Its name, unique among the events (case-insensitive)
             copy_from: Id of an event whose people, restrictions and gift details
-                are copied, so a new edition needs no retyping; empty when None
+                are copied, so a new edition needs no retyping; empty when None. The
+                new event carries on from it: its draws avoid that one's pairs too
         """
         name = self._event_name(name, ignore=None)
         source = None if copy_from is None else self._event(copy_from)
@@ -369,6 +403,8 @@ class GuiController:
             ),
             restrictions=[list(pair) for pair in source.restrictions] if source else [],
             gift=source.gift if source else GiftDetails(),
+            continues=source.id if source else None,
+            avoid_past_draws=source.avoid_past_draws if source else True,
         )
         self.data.events.append(event)
         self.data.active_event = event.id
@@ -388,6 +424,9 @@ class GuiController:
         if len(self.data.events) == 1:
             raise InputError("errors.last_event")
         self.data.events.remove(event)
+        for other in self.data.events:
+            if other.continues == event_id:
+                other.continues = event.continues
         if self.data.active_event == event_id:
             self.data.active_event = self.data.events[0].id
             self.test_draw = None
@@ -461,7 +500,9 @@ class GuiController:
 
     def _app(self) -> InvisibleFriendApp:
         """The command line's own flow, on the settings this window just saved."""
-        return InvisibleFriendApp(self.paths.settings_file, self.paths, self.data.active_event)
+        return InvisibleFriendApp(
+            self.paths.settings_file, self.paths, self.data.active_event, self._clock
+        )
 
     def _check_drawable(self) -> None:
         if len(self.data.event.players) < 2:
@@ -484,6 +525,7 @@ class GuiController:
         app = self._app()
         assignments = self._draw(app)
         self.test_draw = app.secret_santa_service.get_formatted_assignments(assignments)
+        self.test_overlap = app.overlap
         return self.test_draw
 
     def preview_email(self) -> tuple[str, str]:
@@ -517,7 +559,7 @@ class GuiController:
         assignments = self._draw(app)
         sent, failed, record = app.deliver(assignments, progress)
         self.test_draw = None
-        return SendResult(sent, failed, record)
+        return SendResult(sent, failed, record, app.overlap)
 
     def history_records(self) -> list[DrawRecord]:
         """The archived draws, newest first."""
@@ -564,7 +606,7 @@ class GuiController:
             )
             if self.has_credentials()
             else Step("sender", "missing", "gui.sender_missing"),
-            Step("test_draw", "done", "gui.step_test_draw_done")
+            Step("test_draw", "done", _TEST_DRAW_TEXTS[self.test_overlap])
             if self.test_draw
             else Step("test_draw", "todo", "gui.step_test_draw_todo"),
         ]

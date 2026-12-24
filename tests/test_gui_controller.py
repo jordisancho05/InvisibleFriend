@@ -20,7 +20,7 @@ from invisible_friend.history import DrawHistory
 from invisible_friend.i18n import Catalog
 from invisible_friend.models import GiftDetails
 from invisible_friend.paths import app_paths
-from invisible_friend.services.secret_santa import SecretSantaService
+from invisible_friend.services.secret_santa import Overlap, SecretSantaService, overlap
 
 PEOPLE = [
     ("Alice", "alice@example.com"),
@@ -806,8 +806,17 @@ def test_the_events_are_listed_with_who_takes_part_and_their_draws(
         lambda c: c.remove_person("Diana"),
         lambda c: c.update_person("Diana", "Dana", "diana@example.com"),
         lambda c: c.set_active("Diana", False),
+        lambda c: c.set_avoid_past_draws(False),
     ],
-    ids=["restriction", "restriction removed", "added", "removed", "renamed", "left out"],
+    ids=[
+        "restriction",
+        "restriction removed",
+        "added",
+        "removed",
+        "renamed",
+        "left out",
+        "earlier draws",
+    ],
 )
 def test_a_test_draw_does_not_outlive_what_it_was_made_with(
     family: GuiController, change: Callable[[GuiController], object]
@@ -1014,3 +1023,96 @@ def test_a_failed_attempt_does_not_replace_the_saved_draw(sent_draw: GuiControll
             with pytest.raises(EmailError):
                 sent_draw.send()
             assert saved_draw.read_bytes() == received
+
+
+def _a_year_later(controller: GuiController) -> GuiController:
+    """The window opened next December, after this one's draw was sent."""
+    now = datetime(2026, 12, 1)
+    before = GuiController(controller.paths, lambda: now)
+    _send_for_real(before)
+    return GuiController(controller.paths, lambda: datetime(2027, 12, 1))
+
+
+def test_the_rule_about_earlier_draws_can_be_turned_off(family: GuiController) -> None:
+    """A switch per event, saved at once and read by the command line too."""
+    assert saved().event.avoid_past_draws
+
+    family.set_avoid_past_draws(False)
+
+    assert not saved().event.avoid_past_draws
+    family.create_event("Reyes")
+    assert saved().event.avoid_past_draws, "another event keeps its own"
+
+
+def test_the_test_draw_avoids_last_years_pairs(family: GuiController) -> None:
+    """Four people can only swap places, and the step says so; off, it says nothing."""
+    later = _a_year_later(family)
+    last = later.history_records()[0].assignments
+
+    draw = later.run_test_draw()
+
+    assert overlap(draw, [last]) is Overlap.SWAPPED
+    assert _steps(later)["test_draw"] == ("done", "gui.step_test_draw_swapped")
+    later.set_avoid_past_draws(False)
+    later.run_test_draw()
+    assert _steps(later)["test_draw"] == ("done", "gui.step_test_draw_done")
+
+
+def test_a_real_send_says_what_it_had_to_give_up(family: GuiController) -> None:
+    """The window warns after sending, as the console does."""
+    later = _a_year_later(family)
+
+    with patch("smtplib.SMTP_SSL"):
+        result = later.send()
+
+    assert result.overlap is Overlap.SWAPPED
+
+
+def test_the_note_says_what_the_rule_does_now(family: GuiController) -> None:
+    """Nothing to avoid yet, too few people, enough people, or turned off."""
+    assert family.past_draws_note() == ("gui.past_draws_none", {})
+    later = _a_year_later(family)
+    assert later.past_draws_note() == ("gui.past_draws_few", {"count": 1})
+    later.add_person("Eve", "eve@example.com")
+    later.add_person("Frank", "frank@example.com")
+    assert later.past_draws_note() == ("gui.past_draws_count", {"count": 1})
+    later.set_avoid_past_draws(False)
+    assert later.past_draws_note() == ("gui.past_draws_off", {})
+
+
+def test_a_copied_event_avoids_the_pairs_of_the_original(family: GuiController) -> None:
+    """'Navidad 2027' made from 'Navidad': the same group goes on."""
+    later = _a_year_later(family)
+    christmas = later.data.event.id
+    last = later.history_records()[0].assignments
+
+    copy = later.create_event("Navidad 2027", copy_from=christmas)
+
+    assert copy.continues == christmas
+    assert saved().event.continues == christmas
+    assert overlap(later.run_test_draw(), [last]) is Overlap.SWAPPED
+    assert later.create_event("Amigos").continues is None
+    assert later.past_draws_note() == ("gui.past_draws_none", {})
+
+
+def test_a_copy_keeps_the_switch_as_it_was(family: GuiController) -> None:
+    """Turned off in the original, off in the new edition."""
+    family.set_avoid_past_draws(False)
+
+    copy = family.create_event("Reyes", copy_from=family.data.event.id)
+
+    assert not copy.avoid_past_draws
+
+
+def test_deleting_an_event_in_the_middle_keeps_the_chain(family: GuiController) -> None:
+    """The third edition goes on from the first one; the settings still load."""
+    first = family.data.event.id
+    second = family.create_event("Navidad 2027", copy_from=first).id
+    third = family.create_event("Navidad 2028", copy_from=second)
+
+    family.delete_event(second)
+    assert third.continues == first
+    assert saved().event.continues == first
+
+    family.delete_event(first)
+    assert saved().event.continues is None

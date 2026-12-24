@@ -73,8 +73,16 @@ events:
       - ["Person 1", "Person 2"]
       - ["Person 3", "Person 4"]
 
+    # OPTIONAL: true (the default) also avoids, both ways, the pairs of the last
+    # draws sent, as far as possible; false lets them come out again. With five
+    # people or fewer it leaves so few draws that the new one can be guessed.
+    avoid_past_draws: true
+
   - id: reyes
     name: Reyes
+    # continues: navidad  # OPTIONAL: the id of the event this one carries on from,
+                          # whose draws are avoided too. The window writes it when an
+                          # event is created as a copy of another
     gift:
       exchange_day: 6
       exchange_month: 1

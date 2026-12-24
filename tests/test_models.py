@@ -293,3 +293,17 @@ def test_players_with_one_address_are_grouped() -> None:
     )
 
     assert event.shared_addresses() == [["Alice", "Charlie"]]
+
+
+def test_the_earlier_events_follow_the_copies_and_never_loop() -> None:
+    """2028 was copied from 2027, and that one from 2026."""
+    events = [
+        EventData("navidad-2026", "Navidad 2026"),
+        EventData("navidad-2027", "Navidad 2027", continues="navidad-2026"),
+        EventData("navidad-2028", "Navidad 2028", continues="navidad-2027"),
+    ]
+    data = ConfigData(events, "navidad-2028")
+    assert data.earlier_events() == ["navidad-2027", "navidad-2026"]
+
+    events[0].continues = "navidad-2028"
+    assert data.earlier_events() == ["navidad-2027", "navidad-2026"]

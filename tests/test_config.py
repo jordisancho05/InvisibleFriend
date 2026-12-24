@@ -372,12 +372,14 @@ def _sample_settings() -> ConfigData:
             Person("Martín", "martin@example.com"),
         ],
         restrictions=[["Begoña", "Martín"]],
+        avoid_past_draws=False,
     )
     epiphany = EventData(
         "reyes",
         "Reyes",
         participants=[Person("Begoña", "begona@example.com"), Person("Zoe", "zoe@example.com")],
         gift=GiftDetails(exchange_day=6, exchange_month=1, min_budget=20, max_budget=40),
+        continues="navidad",
     )
     return ConfigData(
         events=[christmas, epiphany], active_event="reyes", max_attempts=70, language="en"
@@ -400,6 +402,8 @@ def test_saved_settings_load_back_identically(tmp_path: Path) -> None:
         ]
         assert read.restrictions == saved.restrictions
         assert read.gift == saved.gift
+        assert read.continues == saved.continues
+        assert read.avoid_past_draws is saved.avoid_past_draws
     assert loaded.max_attempts == 70
     assert loaded.language == "en"
 
@@ -516,6 +520,11 @@ def test_an_unknown_event_lists_the_ones_there_are(yaml_path: Path) -> None:
             "true or false",
         ),
         ("participants: []\nevents:\n  - {name: A}\n", "not both"),
+        ("avoid_past_draws: true\nevents:\n  - {name: A}\n", "not both"),
+        ("events:\n  - {name: A, avoid_past_draws: sometimes}\n", "true or false"),
+        ("events:\n  - {name: A, continues: b}\n", "id of another event"),
+        ("events:\n  - {name: A, continues: a}\n", "back to itself"),
+        ("events:\n  - {name: A, continues: b}\n  - {name: B, continues: a}\n", "back to itself"),
     ],
     ids=[
         "empty list",
@@ -526,6 +535,11 @@ def test_an_unknown_event_lists_the_ones_there_are(yaml_path: Path) -> None:
         "error names its event",
         "active not a boolean",
         "both layouts",
+        "past draws rule outside its event",
+        "past draws rule not a boolean",
+        "continues an unknown event",
+        "continues itself",
+        "two events continuing each other",
     ],
 )
 def test_invalid_events_raise_config_error(yaml_path: Path, events: str, match: str) -> None:
@@ -625,3 +639,27 @@ def test_the_env_file_is_readable_by_its_owner_only(tmp_path: Path) -> None:
     write_credentials(env_file, "sender@example.com", "app-password")
 
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_earlier_draws_are_avoided_unless_told_otherwise(yaml_path: Path) -> None:
+    """On by default, also in files written before the rule; one event may turn it off."""
+    yaml_path.write_text(EVENTS_YAML, encoding="utf-8")
+    assert all(e.avoid_past_draws and e.continues is None for e in Config(yaml_path).events)
+
+    yaml_path.write_text("avoid_past_draws: false\nparticipants: []\n", encoding="utf-8")
+    assert not Config(yaml_path).event.avoid_past_draws
+
+
+def test_the_default_rule_is_not_written(tmp_path: Path) -> None:
+    """Version 1.2.0 rejects keys it does not know: only write them when they say something."""
+    path = tmp_path / "settings.yaml"
+    event = EventData("navidad", "Navidad")
+
+    save_settings(ConfigData([event], "navidad"), path)
+    text = path.read_text(encoding="utf-8")
+    assert "avoid_past_draws" not in text
+    assert "continues" not in text
+
+    event.avoid_past_draws = False
+    save_settings(ConfigData([event], "navidad"), path)
+    assert "avoid_past_draws: false" in path.read_text(encoding="utf-8")

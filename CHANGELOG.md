@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **No repeats from earlier draws**: whoever drew whom in the event's last draws does not meet again
+  in the next one, in either direction, on top of the manual restrictions. It looks back one draw
+  for up to 8 people, two from 9, three from 13... so it never takes more than about half of
+  anybody's options. When no draw can avoid them all it gives way just enough — first somebody may
+  give to whoever gave to them, then somebody may get the same person again — and says so in the
+  window and on the command line, without names. The restrictions never give way.
+- **A switch for that rule, per event**: *Do not repeat pairs from earlier draws* under Restrictions
+  (`avoid_past_draws` in `settings.yaml`), on by default. A note beside it says how many draws are
+  being avoided and warns when five people or fewer take part, because then the new draw can be
+  guessed.
+- **An event created as a copy carries on from the original** (`continues` in `settings.yaml`), so
+  a new edition also avoids the pairs of the previous one.
+- **The history keeps the draws the next one has to avoid** past their first year: one more year
+  for each draw it looks back. The others are still deleted after a year.
 - **Launchers that need no commands**: `run.bat` (Windows), `run.command` (macOS) and `run.sh`
   (Linux) open the window from the source code. They find Python 3.11 or higher — on Windows they
   offer to install it — and `scripts/launch.py` creates the `.venv` and installs the app the first

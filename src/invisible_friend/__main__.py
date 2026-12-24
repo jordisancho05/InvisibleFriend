@@ -23,11 +23,17 @@ from pathlib import Path
 from invisible_friend import __version__
 from invisible_friend.config import Config
 from invisible_friend.exceptions import AlreadySentError, InvisibleFriendError
-from invisible_friend.history import Delivery, DrawHistory, DrawRecord, prune_all
+from invisible_friend.history import (
+    Delivery,
+    DrawHistory,
+    DrawRecord,
+    previous_draws,
+    prune_all,
+)
 from invisible_friend.models import Person
 from invisible_friend.paths import AppPaths, app_paths, migrate_legacy_files
 from invisible_friend.services.email_service import EmailService
-from invisible_friend.services.secret_santa import SecretSantaService
+from invisible_friend.services.secret_santa import Overlap, SecretSantaService, overlap
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import configure_logging, get_logger
 from invisible_friend.validators import PairValidator
@@ -46,6 +52,7 @@ class InvisibleFriendApp:
         config_path: Path | None = None,
         paths: AppPaths | None = None,
         event: str | None = None,
+        clock: Callable[[], datetime] = datetime.now,
     ) -> None:
         """
         Initialize the application.
@@ -54,13 +61,17 @@ class InvisibleFriendApp:
             config_path: Path to the YAML configuration (the app folder's by default)
             paths: The app folders (resolved for this user and OS by default)
             event: Name or id of the event to draw; by default the one last opened
+            clock: Returns the current local time; replaceable in tests
         """
         logger.info("Initializing Invisible Friend application")
         self.paths = paths or app_paths()
         self.config = Config(config_path or self.paths.settings_file, self.paths.env_file, event)
         self.validator = PairValidator(self.config.restrictions)
         self.secret_santa_service = SecretSantaService(self.validator, self.config.max_attempts)
-        self.history = DrawHistory(self.paths.event_history_dir(self.config.event.id))
+        self._clock = clock
+        self.history = DrawHistory(self.paths.event_history_dir(self.config.event.id), clock)
+        # How much the last draw made had to repeat the earlier ones.
+        self.overlap = Overlap.NONE
         logger.info(
             "Event: %s (%s of %s participants take part)",
             self.config.event.name,
@@ -101,18 +112,38 @@ class InvisibleFriendApp:
 
     def generate_assignments(self) -> dict[Person, Person]:
         """
-        Generate the Secret Santa assignments.
+        Generate the Secret Santa assignments, avoiding the event's earlier draws.
+
+        `self.overlap` then says whether that was possible.
 
         Returns:
             Assignments dict
         """
         try:
+            earlier = previous_draws(self.config.data, self.paths, self._clock)
             # Only the people taking part this time; the others keep their place
             # (and their restrictions) in the list for the next draw.
-            return self.secret_santa_service.generate_assignments(self.config.players)
+            assignments = self.secret_santa_service.generate_assignments(
+                self.config.players, earlier
+            )
         except InvisibleFriendError as e:
             logger.error("Error generating assignments: %s", e)
             raise
+        self.overlap = overlap(
+            self.secret_santa_service.get_formatted_assignments(assignments), earlier
+        )
+        # Never who: that would tell part of the draw.
+        if self.overlap is Overlap.SWAPPED:
+            logger.warning(
+                "Some people give to whoever gave to them in an earlier draw: "
+                "no draw without it was found"
+            )
+        elif self.overlap is Overlap.REPEATED:
+            logger.warning(
+                "Some people got the same person as in an earlier draw: "
+                "no draw without it was found"
+            )
+        return assignments
 
     def show_assignments(self, assignments: dict[Person, Person]) -> None:
         """
@@ -211,7 +242,7 @@ class InvisibleFriendApp:
                 logger.warning("Could not note in the history how the last email went")
 
         def note(name: str, delivered: bool) -> None:
-            now = datetime.now().replace(microsecond=0)
+            now = self._clock().replace(microsecond=0)
             outcomes[name] = Delivery(emails.get(name, ""), delivered, now)
             # Every outcome so far, not just this one: what a failed write missed
             # goes in with the next.
