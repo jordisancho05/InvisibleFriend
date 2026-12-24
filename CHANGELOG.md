@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24
+
 ### Added
 - **No repeats from earlier draws**: whoever drew whom in the event's last draws does not meet again
   in the next one, in either direction, on top of the manual restrictions. It looks back one draw
@@ -29,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are also the way in where Smart App Control blocks the unsigned executable.
 - **`.gitattributes`** fixes the line endings of the `.bat`, `.sh` and `.command` files, also in the
   source `.zip` of a release.
+
+### Changed
+- Version 1.2.0 cannot open the settings once an event has been copied or has the new switch turned
+  off: it rejects the keys they are written with. Settings from 1.2.0 load here as they are.
 
 ## [1.2.0] - 2026-12-23
 
@@ -250,7 +256,8 @@ First stable release.
 - pytest suite covering the validators, the assignment service and the email service.
 - `pyproject.toml` with the runtime dependencies, a `dev` extra and SemVer versioning.
 
-[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jordisancho05/InvisibleFriend/releases/tag/v1.2.0
 [1.1.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jordisancho05/InvisibleFriend/releases/tag/v1.0.0
