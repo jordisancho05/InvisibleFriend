@@ -26,6 +26,7 @@ class GroupDialog(_FormDialog):
         people: list[str],
         on_submit: Callable[[str, list[str]], object],
         group: Group | None = None,
+        on_remove: Callable[[], object] | None = None,
     ) -> None:
         """
         Build the dialog and show it.
@@ -34,6 +35,7 @@ class GroupDialog(_FormDialog):
             people: The names that can be ticked, in the order to list them
             on_submit: Called with (name, ticked names)
             group: The group to edit; None to create one
+            on_remove: Called when the button to remove it is pressed; None for no button
         """
         title_key = "groups.dialog_new" if group is None else "groups.dialog_edit"
         super().__init__(parent, fonts, catalog, catalog.text(title_key))
@@ -66,7 +68,7 @@ class GroupDialog(_FormDialog):
         label(self.body, self.t("groups.note"), fonts, "small", "text_muted", wrap=340).pack(
             fill="x", pady=(SPACING["sm"], 0)
         )
-        self.finish_layout()
+        self.finish_layout(on_remove)
         self.present()
         self.name_entry.focus_set()
 

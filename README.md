@@ -7,7 +7,7 @@ share the same settings.
 
 ## 🌟 Features
 
-✅ **Christmas window** - Tkinter app with a guided tour, separate windows to add people, restrictions and groups
+✅ **Christmas window** - Three steps (people, gift, draw) under a snowy header, each saying what it still needs, with a guided tour
 ✅ **Paste a list** - Add everybody at once from a chat, a spreadsheet or an email; what is wrong stays there with the reason
 ✅ **Events** - Several Secret Santas (Christmas, Epiphany...), each with its own people, restrictions, groups, gift and history
 ✅ **Who takes part** - Leave someone out of one draw without deleting them or their restrictions
@@ -28,8 +28,8 @@ share the same settings.
 
 ## 📥 Download and run
 
-The first start opens a **guided tour** of every section. Skip it whenever you like; Settings
-replays it.
+The first start opens a **guided tour** of the window. Skip it whenever you like; Settings replays
+it.
 
 ### Windows: the executable
 
@@ -72,32 +72,35 @@ python -m invisible_friend.gui   # as a module
 invisible-friend-gui             # script installed by pip (no console window on Windows)
 ```
 
-| Section | What it is for |
-|---------|----------------|
-| **Events** | Separate Secret Santas (Christmas, Epiphany...): create one empty or as a copy of another, open, rename, delete (with its history) |
-| **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows, or [paste a whole list](#pasting-a-list). Shows how the last test email to each one went |
-| **Restrictions** | Who must not draw each other (both ways): single pairs, or whole **groups** such as a family. Also the switch *Do not repeat pairs from earlier draws* |
-| **Gift** | Exchange day and month, minimum and optional maximum budget, with a preview of the email lines |
-| **Ideas** | Optional, with a switch per event: ask everyone by email what they would like, send a reminder, read the replies, and check or correct them before the draw |
-| **Sender** | The Gmail account and its app password; *Check account* signs in without sending anything |
-| **Draw** | Five steps, each saying what it still needs: participants, sender, test draw (sends nothing; result behind a warning, email preview), test email (to everyone or to the people you tick) and the real send. With *Ideas* on there is one more, before the real send |
-| **History** | Draws really sent: each person's delivery status, resend to one person or to everyone with the **same** Secret Santa, result behind a warning. Records older than a year delete themselves, except the ones the next draw still has to avoid |
-| **Settings** | Language, the folders where your data lives, and the tour again |
+Everything is in three steps, always in sight at the top. Each one says how it stands: ready, or what
+is missing.
 
-The chooser at the top of the menu says which event is open: Participants, Restrictions, Gift,
-Ideas, Draw and History always work on that one, while the sender and the language are shared. Every
+| Step | What it is for |
+|------|----------------|
+| **1. People** | The event's people: name, email and a box to tick for whether they **take part** this time. Add them one by one or [paste a whole list](#pasting-a-list); *Edit* changes or removes someone. Shows whom each person must not draw and how the last test email to them went. Beside it, who must not draw each other (both ways): **pairs**, or whole **groups** such as a family, and the switch *Do not repeat pairs from other draws* |
+| **2. Gift** | Exchange day and month, minimum and optional maximum budget, with the lines the email will carry. Beside it, [the ideas](#asking-for-gift-ideas): optional, with a switch per event |
+| **3. Draw** | A last look at everything, with a button to change whatever is not right, and the real send. Before it, if you like, a test draw (sends nothing; result behind a warning, email preview) and a test email (to everyone or to the people you tick). Once sent, it shows each person's delivery, and resends to one person or to everyone the **same** Secret Santa. The earlier draws are here too: they delete themselves after a year, except the ones the next draw still has to avoid |
+
+Two more windows open from the header:
+
+- The button with the **event's name** lists your events, separate Secret Santas such as Christmas and
+  Epiphany: create one empty or as a copy of another, open, rename, delete (with its draws).
+- **Settings** has what they all share: the Gmail account and its app password (*Check account* signs
+  in without sending anything), the language, the folders where your data lives and the tour again.
+
+The three steps always work on the event that the header names. Every
 change is saved at once. A real send always makes a **new** draw (the test draw may have been
 seen) and asks for confirmation first, naming the event. If a draw was already sent for this
 exchange it warns you: a second one would give everybody a different person. It also points out two
 people with the same email address, because whoever reads it would see both results.
 
 The draw is saved in the history before the first email goes out. If the delivery is cut short
-(the connection drops, the computer turns off), **do not send again**: open History, see who is
-missing and resend them the same draw.
+(the connection drops, the computer turns off), **do not make another draw**: open Draw, see who is
+missing and press *Resend* next to their name.
 
 ### Pasting a list
 
-*Paste list*, in Participants, adds many people at once. Write or paste one per line: first the name,
+*Paste list*, in People, adds many people at once. Write or paste one per line: first the name,
 which may have several words, and then the address. Between the two there may be spaces, a comma, a
 semicolon, a colon or a tab:
 
@@ -118,9 +121,9 @@ warning.
 ### Groups
 
 A group is a name ("Smith family") and a list of people: nobody in it can draw anybody else in it.
-Create one with *Add group* under **Restrictions**; double-click it to change it.
+Create one with *Add group*, in **People**; *Edit* changes it or removes it.
 
-- Groups and single restrictions add up, and a person can be in several groups.
+- Groups and single pairs add up, and a person can be in several groups.
 - They belong to the event. An event created as a copy of another gets its own copy of them.
 - Renaming or removing a participant updates their groups. Someone who does not take part this time
   keeps their place in the group.
@@ -131,8 +134,7 @@ Create one with *Add group* under **Restrictions**; double-click it to change it
 
 If Alice gave to Bob last Christmas, this Christmas neither Alice gives to Bob nor Bob to Alice. It
 works like an automatic restriction, taken from the event's history (only draws that were really
-sent count), and it is on by default. The checkbox under **Restrictions** turns it off for the open
-event.
+sent count), and it is on by default. The checkbox in **People** turns it off for the open event.
 
 - **How far back it looks** depends on how many people the most restricted person can draw, so that
   it never takes more than about half of anybody's options: the last draw below 8 options, the last
@@ -153,26 +155,26 @@ event.
 ### Asking for gift ideas
 
 An optional step, off by default. With it off, the draw and its emails are exactly the same as
-always. Turn it on in **Ideas**, about a week before the draw:
+always. Turn it on in **Gift**, about a week before the draw:
 
 1. **Ask for ideas** emails everyone the question. They just reply, in their own words: several
    things, links, sizes, or what they do *not* want.
-2. **Reminder** is a second email, only if you want it. The people who have not answered are already
+2. **Send reminder** is a second email, only if you want it. The people who have not answered are already
    ticked. Both emails can be sent again to whoever did not get them.
 3. **Read replies** fetches the answers and shows what each person wrote. Nothing is read by itself:
    only when you press the button, and once more right before the real send.
-4. **Send the draw** as usual. Each email says what the person you give to has asked for.
+4. **Send the draw** as usual, from the third step. Each email says what the person you give to has asked for.
 
 - **Changing their mind**: everything a person writes is kept in order, so *"not the scarf after all,
   a novel instead"* reaches whoever gives to them right after the scarf.
 - **"I don't know"** is recognised in many forms (*no idea*, *surprise me*, *no lo tengo claro*...),
   in Spanish, Catalan and English. Their words go in the email too, in case they did say something.
-- **Checking for mistakes**: *See or correct* opens one person's replies and lets you put them in
+- **Checking for mistakes**: *See* opens one person's replies and lets you put them in
   better words. It shows who asked for what, never who gives to whom.
 - **Nobody holds up the draw**: it can be sent with answers missing, and whoever gives to somebody who
   did not answer is told so.
-- **After the draw the ideas are locked.** They can no longer be changed, and resending an email from
-  History repeats it with the same ideas.
+- **After the draw the ideas are locked.** They can no longer be changed, and resending an email
+  repeats it with the same ideas.
 - **Photos and files are not passed on**: the app tells you who sent some, or something it could not
   read, so that you can describe them.
 
@@ -230,7 +232,7 @@ python gui.py                  # set everything up from the window
 
 ### 🔑 The sender (`.env`)
 
-The Sender section writes it for you. By hand it holds:
+The window writes it for you, from Settings. By hand it holds:
 
 | Variable | Description |
 |----------|-------------|
@@ -296,7 +298,7 @@ python main.py --debug            # also record the draw itself in the log file
 | `--version` | Show the version | — |
 
 `--send` works once per exchange: a second draw would give everybody a different person, so it stops
-and says so. To send the *same* draw again, use History in the window; `--again` is for really
+and says so. To send the *same* draw again, use the Draw step of the window; `--again` is for really
 starting over. If two people share an email address, it warns you.
 
 If the event asks for gift ideas, the emails carry the ones already read in the window: the command
@@ -312,7 +314,7 @@ language set in `app.language`; the command line's own messages are English. Equ
 - Emails go out — and are logged and listed — in the participants' order, never in draw order.
   In draw order each person's receiver would simply be the next name.
 - The window shows a result only behind a warning and a second click.
-- The Ideas section says what each person asked for, never who gives to them. What people write does
+- The Gift step says what each person asked for, never who gives to them. What people write does
   not go to the log, only how many answered.
 - On macOS and Linux only your user can read the files the app writes. On Windows they are in your
   user's AppData folder.
@@ -390,7 +392,7 @@ turns that skip into a failure.
 | **i18n** | Spanish and English texts for the window and the emails |
 | **DrawHistory** | One dated record per real send and event, per-person delivery, pruned after a year (later if the next draw has to avoid it) |
 | **InvisibleFriendApp** | The command line's flow; `deliver()` sends and archives for both front ends |
-| **gui** | `controller` and `wish_desk` (all the logic, no Tk) + `app`, `wish_view`, `dialogs`, `groups_dialog`, `paste_dialog`, `tour`, `widgets`, `theme` |
+| **gui** | `controller` and `wish_desk` (all the logic, no Tk) + `app` and `header`, the steps (`people_view`, `gift_view` with `wish_view`, `draw_view`), the separate windows (`dialogs`, `events_dialog`, `settings_dialog`, `groups_dialog`, `paste_dialog`), `tour`, `lists`, `widgets`, `theme` |
 
 All failures derive from `InvisibleFriendError` (`ConfigError`, `ValidationError`,
 `AssignmentError`, `EmailError` and their subclasses), so they can be caught at once.

@@ -18,7 +18,11 @@ from invisible_friend.i18n import Catalog
 
 
 class ThemedDialog(tk.Toplevel):
-    """A modal window centred over its parent, closed with Escape or the title bar."""
+    """A modal window centred over what it was opened from, closed with Escape or the title bar.
+
+    One can open on top of another (rename, over the list of events): closing it gives
+    the turn back to the one below.
+    """
 
     def __init__(self, parent: tk.Misc, fonts: Fonts, catalog: Catalog, title: str) -> None:
         super().__init__(parent)
@@ -26,7 +30,8 @@ class ThemedDialog(tk.Toplevel):
         self.title(title)
         self.configure(bg=PALETTE["bg"])
         self.resizable(False, False)
-        self.transient(parent.winfo_toplevel())
+        self.below = _modal_window(self) or parent.winfo_toplevel()
+        self.transient(self.below)
         self.fonts = fonts
         self.catalog = catalog
         self.body = tk.Frame(self, bg=PALETTE["bg"], padx=SPACING["xl"], pady=SPACING["lg"])
@@ -48,11 +53,14 @@ class ThemedDialog(tk.Toplevel):
         return row
 
     def present(self) -> None:
-        """Centre over the parent window, show it and make it modal."""
+        """Centre over the window below, all of it on the screen, and make it modal."""
         self.update_idletasks()
-        parent = self.master.winfo_toplevel()
-        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 3
+        below = self.below
+        x = below.winfo_rootx() + (below.winfo_width() - self.winfo_reqwidth()) // 2
+        y = below.winfo_rooty() + (below.winfo_height() - self.winfo_reqheight()) // 3
+        # Room for the title bar and, in most systems, a bar at the bottom.
+        lowest = self.winfo_screenheight() - self.winfo_reqheight() - 80
+        y = min(y, lowest)
         self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         self.deiconify()
         # Not viewable yet (e.g. kept hidden by a test): it still works, just not modal.
@@ -61,10 +69,23 @@ class ThemedDialog(tk.Toplevel):
         self.focus_set()
 
     def close(self) -> None:
-        """Release the grab and destroy the window."""
+        """Destroy the window; the one below, if it is modal too, takes over again."""
         with contextlib.suppress(tk.TclError):
             self.grab_release()
         self.destroy()
+        if isinstance(self.below, ThemedDialog) and self.below.winfo_exists():
+            with contextlib.suppress(tk.TclError):
+                self.below.grab_set()
+            self.below.focus_set()
+
+
+def _modal_window(widget: tk.Misc) -> ThemedDialog | None:
+    """The modal window that is open right now, whatever opens the next one."""
+    try:
+        current = widget.grab_current()
+    except KeyError:  # not one of ours: the open list of a combobox
+        return None
+    return current if isinstance(current, ThemedDialog) else None
 
 
 class _FormDialog(ThemedDialog):
@@ -83,13 +104,33 @@ class _FormDialog(ThemedDialog):
         holder.pack(fill="x")
         return holder
 
-    def finish_layout(self) -> None:
+    def finish_layout(self, on_remove: Callable[[], object] | None = None) -> None:
+        """The error line and the buttons, with one to remove what is being edited."""
         self.error.pack(fill="x", pady=(SPACING["sm"], 0))
-        self.buttons(
+        row = self.buttons(
             (self.t("gui.cancel"), self.close, "secondary"),
-            (self.t("gui.save"), self.submit, "primary"),
+            (self.t("gui.save"), self.submit, "success"),
         )
-        self.bind("<Return>", lambda _event: self.submit())
+        self.remove_button: FlatButton | None = None
+        if on_remove is not None:
+            # Far from Save, and it still asks: `on_remove` opens the question.
+            self.remove_button = FlatButton(
+                row, self.t("gui.remove"), self._closing(on_remove), self.fonts, "danger"
+            )
+            self.remove_button.pack(side="left", padx=(0, SPACING["xl"]))
+        self.bind("<Return>", self._on_return)
+
+    def _closing(self, then: Callable[[], object]) -> Callable[[], None]:
+        def run() -> None:
+            self.close()
+            then()
+
+        return run
+
+    def _on_return(self, event: tk.Event[tk.Misc]) -> None:
+        # Enter on a button is that button's: on Remove or Cancel it must not save.
+        if not isinstance(event.widget, FlatButton):
+            self.submit()
 
     def attempt(self, action: Callable[[], object]) -> None:
         """Run the edit; keep the window open with the reason when it is rejected."""
@@ -116,6 +157,7 @@ class PersonDialog(_FormDialog):
         name: str = "",
         email: str = "",
         active: bool = True,
+        on_remove: Callable[[], object] | None = None,
     ) -> None:
         editing = bool(name)
         title_key = "gui.person_dialog_edit" if editing else "gui.person_dialog_add"
@@ -134,7 +176,7 @@ class PersonDialog(_FormDialog):
             variable=self.active,
             style="Santa.Bg.TCheckbutton",
         ).pack(fill="x", pady=(SPACING["md"], 0))
-        self.finish_layout()
+        self.finish_layout(on_remove)
         self.present()
         self.name_entry.focus_set()
 
@@ -254,13 +296,14 @@ class ConfirmDialog(ThemedDialog):
         message: str,
         confirm: str,
         on_confirm: Callable[[], object],
+        kind: str = "primary",
     ) -> None:
         super().__init__(parent, fonts, catalog, title)
         self.on_confirm = on_confirm
         label(self.body, message, fonts, "body", wrap=420).pack(fill="x")
         self.buttons(
             (self.t("gui.cancel"), self.close, "secondary"),
-            (confirm, self.confirm, "primary"),
+            (confirm, self.confirm, kind),
         )
         self.present()
 
@@ -334,7 +377,7 @@ class RecipientsDialog(ThemedDialog):
 
         row = tk.Frame(self.body, bg=PALETTE["bg"])
         row.pack(fill="x", pady=(SPACING["lg"], 0))
-        self.confirm_button = FlatButton(row, confirm, self.confirm, fonts, "primary")
+        self.confirm_button = FlatButton(row, confirm, self.confirm, fonts, "success")
         self.confirm_button.pack(side="right", padx=(SPACING["sm"], 0))
         FlatButton(row, self.t("gui.cancel"), self.close, fonts).pack(side="right")
         self._sync()

@@ -57,9 +57,10 @@
 ## Add something to the window
 1. Logic first: a `GuiController` method (no Tk), raising `InputError("errors.key")` for user
    mistakes, saving through `_changed()`. Network work must be callable from a worker thread.
-2. Then `gui/app.py`: a button/view that calls it — through `run_in_background()` for network work,
+2. Then the step or window it belongs to (`people_view`, `gift_view`, `draw_view`, `settings_dialog`...):
+   a button that calls it — through `run_in_background()` for network work,
    with a `ConfirmDialog` before anything that emails people. One job at a time: while `busy`, no view
-   is rebuilt, so its disabled buttons stay disabled.
+   is rebuilt, so its disabled buttons stay disabled (`app.action_buttons` are the ones to disable).
 3. Texts in both catalogues; colours/fonts from `gui/theme.py` (a new text/background pair goes into
    `TEXT_PAIRS`).
 4. Test: `tests/test_gui_controller.py` for the behaviour (SMTP patched); a smoke check in

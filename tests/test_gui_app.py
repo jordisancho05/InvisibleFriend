@@ -19,8 +19,12 @@ import pytest
 
 from invisible_friend.gui.app import VIEWS, SantaApp, window_size
 from invisible_friend.gui.controller import GuiController
-from invisible_friend.gui.dialogs import ThemedDialog
+from invisible_friend.gui.dialogs import MessageDialog, ThemedDialog
+from invisible_friend.gui.events_dialog import EventsDialog
+from invisible_friend.gui.lists import RowList
+from invisible_friend.gui.settings_dialog import SettingsDialog
 from invisible_friend.gui.tour import STEPS
+from invisible_friend.gui.widgets import FlatButton
 from invisible_friend.gui.wish_view import WishDialog
 from invisible_friend.paths import app_paths
 from tests.mailbox import FakeMailbox, reply
@@ -30,6 +34,7 @@ PEOPLE = [
     ("Bob", "bob@example.com"),
     ("Charlie", "charlie@example.com"),
 ]
+NAMES = [name for name, _ in PEOPLE]
 
 
 @pytest.fixture
@@ -45,65 +50,176 @@ def app(root: tk.Tk, monkeypatch: pytest.MonkeyPatch) -> SantaApp:
     return SantaApp(root, controller)
 
 
-def test_every_section_opens(app: SantaApp) -> None:
-    """Each sidebar entry builds its view without an error."""
+@pytest.fixture
+def ready(app: SantaApp) -> SantaApp:
+    """The same window with a sender: nothing is missing to send the draw."""
+    app.controller.save_sender("sender@gmail.com", "app-password")
+    return app
+
+
+def _finish_job(app: SantaApp) -> None:
+    """Run the event loop until the worker thread's result has been shown."""
+    deadline = time.monotonic() + 10
+    while app.busy and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.01)
+    assert not app.busy, "the background job never finished"
+
+
+def _texts(widget: tk.Misc) -> list[str]:
+    """Every text shown under a widget."""
+    own = [str(widget.cget("text"))] if "text" in widget.keys() else []  # noqa: SIM118 - Tk
+    return own + [text for child in widget.winfo_children() for text in _texts(child)]
+
+
+def _list_in(widget: tk.Misc) -> RowList | None:
+    """The list of a view, if it has one."""
+    if isinstance(widget, RowList):
+        return widget
+    return next(filter(None, map(_list_in, widget.winfo_children())), None)
+
+
+def _rows(widget: tk.Misc) -> list[list[str]]:
+    """The words of each row of the list of a view, by column and without the buttons."""
+    listed = _list_in(widget)
+    assert listed is not None
+    rows = []
+    for number in range(1, len(listed) + 1):
+        cells = [
+            cell
+            for cell in listed.area.inner.grid_slaves(row=number)
+            if int(cell.grid_info()["columnspan"]) == 1
+        ]
+        cells.sort(key=lambda cell: int(cell.grid_info()["column"]))
+        rows.append([" ".join(filter(None, _texts(cell))) for cell in cells[:-1]])
+    return rows
+
+
+def _messages(app: SantaApp) -> list[str]:
+    """What the message windows open right now say."""
+    return [
+        text
+        for child in app.root.winfo_children()
+        if isinstance(child, MessageDialog)
+        for text in _texts(child)
+    ]
+
+
+# -- the frame: banner, tabs and footer --------------------------------------
+
+
+def test_every_step_opens(app: SantaApp) -> None:
+    """Each tab builds its view without an error, and only that tab is lit."""
     for view in VIEWS:
-        app.show(view)
+        app.header.tabs[view]._command()
         app.root.update_idletasks()
 
         assert app.view == view
-        assert app.nav[view].active
+        assert [name for name, tab in app.header.tabs.items() if tab.active] == [view]
 
 
-def test_switching_to_english_rebuilds_the_window(app: SantaApp) -> None:
-    """The language choice retitles the window and is saved for next time."""
-    app.show("settings")
-    app.language.set("English")
+def test_the_footer_leads_from_one_step_to_the_next(app: SantaApp) -> None:
+    """One green button until the last step, where there is nowhere else to go."""
+    seen = [app.view]
+    while app.next_button.winfo_manager():
+        following = VIEWS[len(seen)]
+        assert app.t("gui.next_step", step=app.t(f"gui.nav_{following}")) in str(
+            app.next_button.cget("text")
+        )
+        app.next_button.invoke()
+        seen.append(app.view)
 
-    app.change_language()
-
-    assert app.root.title() == "Secret Santa"
-    assert app.controller.data.language == "en"
-
-
-def test_the_person_window_adds_a_participant(app: SantaApp) -> None:
-    """Fill the separate window, Save: the person is listed and the window closes."""
-    dialog = app.add_person()
-    dialog.name.set("Diana")
-    dialog.email.set("diana@example.com")
-
-    dialog.submit()
-
-    assert "Diana" in [p.name for p in app.controller.data.participants]
-    assert not dialog.winfo_exists()
+    assert tuple(seen) == VIEWS
+    app.next_step()
+    assert app.view == VIEWS[-1]
 
 
-def test_the_person_window_explains_a_mistake_and_stays_open(app: SantaApp) -> None:
-    """A bad address is reported inside the window, which waits for a fix."""
-    dialog = app.add_person()
-    dialog.name.set("Diana")
-    dialog.email.set("not-an-email")
+def test_the_tabs_always_say_how_each_step_stands(app: SantaApp) -> None:
+    """They change with an edit, without going to look at the step."""
 
-    dialog.submit()
+    def said() -> dict[str, str]:
+        return {name: tab.state_text for name, tab in app.header.tabs.items()}
 
-    assert dialog.winfo_exists()
-    assert dialog.error.cget("text")
+    def expected() -> dict[str, str]:
+        steps = app.controller.tab_states()
+        return {name: app.t(step.key, **step.values) for name, step in steps.items()}
 
+    before = said()
+    assert before == expected()
+    assert all(before.values())
 
-def test_the_restriction_window_adds_a_pair(app: SantaApp) -> None:
-    """Pick two people in the separate window: the pair is saved."""
-    dialog = app.add_restriction()
-    assert dialog is not None
-    dialog.first.set("Alice")
-    dialog.second.set("Bob")
+    app.people.toggle_person("Bob")
 
-    dialog.submit()
-
-    assert app.controller.data.restrictions == [["Alice", "Bob"]]
+    assert said() == expected()
+    assert said()["people"] != before["people"]
 
 
-def test_the_tour_visits_every_section_and_is_remembered(root: tk.Tk, app: SantaApp) -> None:
-    """Continue through every step; at the end the tour does not open by itself again."""
+def test_the_banner_names_the_open_event(app: SantaApp) -> None:
+    """It used to say Christmas whatever the event was."""
+    app.controller.create_event("Reyes")
+    app.refresh()
+
+    assert app.header._event == "Reyes"
+    assert app.header._when
+
+
+def test_the_header_snow_stops_when_the_window_closes(app: SantaApp) -> None:
+    """No animation callback is left behind once the header is gone."""
+    app.header.destroy()
+
+    assert app.header._after_id is None
+
+
+def test_the_snow_covers_the_whole_banner_behind_the_words(
+    app: SantaApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spread over the real width, also after a resize, and never over the title."""
+    header = app.header
+    for width in (1000, 2000):
+        monkeypatch.setattr(header, "winfo_width", lambda width=width: width)
+        header._redraw()
+
+        xs = [header.coords(item)[0] for item, _, _ in header._flakes]
+        assert max(xs) > width * 0.7
+        assert min(xs) < width * 0.3
+    order = list(header.find_all())
+    assert max(order.index(item) for item, _, _ in header._flakes) < min(
+        order.index(item) for item in header.find_withtag("front")
+    )
+    assert app.controller.data.event.name in str(header.event_button.cget("text"))
+
+
+def test_the_window_grows_with_the_display_but_fits_in_it(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a laptop at 150 % the last step, the one that sends, must stay on screen."""
+    monkeypatch.setattr(root, "winfo_screenwidth", lambda: 1920)
+    monkeypatch.setattr(root, "winfo_screenheight", lambda: 1080)
+
+    monkeypatch.setattr(root, "winfo_fpixels", lambda _distance: 96.0)
+    assert window_size(root, 1060, 720) == (1060, 720)
+    monkeypatch.setattr(root, "winfo_fpixels", lambda _distance: 144.0)
+    assert window_size(root, 1060, 720) == (1590, 945)
+
+
+def test_a_window_opened_near_the_bottom_stays_on_the_screen(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its buttons are the last thing in it: they must not fall below the edge."""
+    app = SantaApp(root, GuiController(app_paths()))
+    monkeypatch.setattr(root, "winfo_rooty", lambda: 5 * root.winfo_screenheight())
+
+    dialog = MessageDialog(root, app.fonts, app.catalog, "Hello")
+
+    top = int(dialog.geometry().rsplit("+", 1)[1])
+    assert 0 <= top <= dialog.winfo_screenheight() - dialog.winfo_reqheight()
+
+
+# -- the tour ----------------------------------------------------------------
+
+
+def test_the_tour_visits_every_step_and_is_remembered(app: SantaApp) -> None:
+    """Continue through every card; at the end the tour does not open by itself again."""
     (app_paths().config_dir / "window.json").unlink()
     app.start_tour()
     tour = app.tour
@@ -115,9 +231,7 @@ def test_the_tour_visits_every_section_and_is_remembered(root: tk.Tk, app: Santa
         assert tour.active
         tour.next()
 
-    assert set(visited) >= {
-        "events", "people", "restrictions", "gift", "sender", "draw", "history"
-    }  # fmt: skip
+    assert set(visited) == set(VIEWS)
     assert app.tour is None
     assert not app.controller.tutorial_pending()
 
@@ -134,93 +248,271 @@ def test_the_tour_can_be_skipped(app: SantaApp) -> None:
     assert not app.controller.tutorial_pending()
 
 
-def test_the_history_lists_the_people_of_a_draw_without_their_receivers(app: SantaApp) -> None:
-    """Name, address and status per person; the result stays behind its warning."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    with patch("smtplib.SMTP_SSL"):
-        app.controller.send()
-
-    app.show("history")
-
-    rows = [app.recipient_tree.item(iid, "values") for iid in app.recipient_tree.get_children()]
-    assert sorted(row[0] for row in rows) == ["Alice", "Bob", "Charlie"]
-    assert all(len(row) == 3 for row in rows), "no receiver column"
-    dialog = app.view_record()
-    assert dialog is not None
-    assert not dialog.revealed, "the result needs a second click to show"
+# -- people ------------------------------------------------------------------
 
 
-def _finish_job(app: SantaApp) -> None:
-    """Run the event loop until the worker thread's result has been shown."""
-    deadline = time.monotonic() + 10
-    while app.busy and time.monotonic() < deadline:
-        app.root.update()
-        time.sleep(0.01)
-    assert not app.busy, "the background job never finished"
+def test_the_person_window_adds_a_participant(app: SantaApp) -> None:
+    """Fill the separate window, Save: the person is listed and the window closes."""
+    dialog = app.people.add_person()
+    dialog.name.set("Diana")
+    dialog.email.set("diana@example.com")
+
+    dialog.submit()
+
+    assert list(app.people.rows) == [*NAMES, "Diana"]
+    assert app.people.rows["Diana"].email.cget("text") == "diana@example.com"
+    assert not dialog.winfo_exists()
 
 
-def test_the_test_email_goes_only_to_the_people_ticked(app: SantaApp) -> None:
-    """Draw > 'Test email to...': tick Bob, confirm, and only Bob is written to."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    app.show("draw")
-    dialog = app.pick_test_emails()
-    assert dialog is not None
-    assert [name for name, *_ in dialog.people] == ["Alice", "Bob", "Charlie"]
-    assert dialog.chosen() == [], "nobody is ticked until the organiser does it"
+def test_the_person_window_explains_a_mistake_and_stays_open(app: SantaApp) -> None:
+    """A bad address is reported inside the window, which waits for a fix."""
+    dialog = app.people.add_person()
+    dialog.name.set("Diana")
+    dialog.email.set("not-an-email")
 
-    dialog.toggle(1)
+    dialog.submit()
+
+    assert dialog.winfo_exists()
+    assert dialog.error.cget("text")
+
+
+def test_the_person_window_can_leave_someone_out(app: SantaApp) -> None:
+    """Untick 'Takes part' in the window: listed, but out of this event's draw."""
+    dialog = app.people.add_person()
+    dialog.name.set("Diana")
+    dialog.email.set("diana@example.com")
+    dialog.active.set(False)
+
+    dialog.submit()
+
+    assert [p.name for p in app.controller.data.event.players] == NAMES
+    assert not app.people.rows["Diana"].tick.ticked
+
+
+def test_somebody_is_changed_from_their_own_row(app: SantaApp) -> None:
+    """The row's button opens the window with what is saved, and Remove asks first."""
+    app.people.edit_person("Bob").close()
+    dialog = app.people.edit_person("Bob")
+    assert (dialog.name.get(), dialog.email.get()) == PEOPLE[1]
+    assert dialog.remove_button is not None
+    dialog.name.set("Bobby")
+
+    dialog.submit()
+
+    assert list(app.people.rows) == ["Alice", "Bobby", "Charlie"]
+    question = app.people.remove_person("Bobby")
+    assert "Bobby" in app.people.rows, "nothing goes until it is confirmed"
+    question.confirm()
+    assert list(app.people.rows) == ["Alice", "Charlie"]
+
+
+def test_the_takes_part_box_toggles_in_place(app: SantaApp) -> None:
+    """The row and the count change without rebuilding the list."""
+    listed = app.people.list
+    row = app.people.rows["Bob"]
+    colour = row.name.cget("fg")
+
+    row.tick.invoke()
+
+    assert app.people.list is listed, "the list was not rebuilt"
+    assert app.people.rows["Bob"] is row
+    assert not row.tick.ticked
+    assert row.name.cget("fg") != colour
+    assert not app.controller.data.participants[1].active
+
+
+def test_nobody_is_left_out_while_emails_go_out(app: SantaApp) -> None:
+    """The box of a row is dead during a delivery, like the buttons."""
+    app.set_busy(True)
+
+    app.people.rows["Bob"].tick.invoke()
+
+    assert app.people.rows["Bob"].tick.ticked
+    assert app.controller.data.participants[1].active
+    app.set_busy(False)
+
+
+def test_saving_somebody_elses_address_is_pointed_out(app: SantaApp) -> None:
+    """Saved all the same, with a warning in the footer instead of the usual tick."""
+    dialog = app.people.add_person()
+    dialog.name.set("Diana")
+    dialog.email.set("alice@example.com")
+
+    dialog.submit()
+
+    expected = app.t("gui.saved_shared", name="Diana", others="Alice")
+    assert app.status.cget("text") == expected
+    assert len(app.controller.data.participants) == len(PEOPLE) + 1
+    noted = _texts(app.people.rows["Alice"].notes)
+    assert noted == [app.t("gui.note_shared", names="Diana")]
+
+
+def test_a_person_says_how_their_test_email_went(ready: SantaApp) -> None:
+    """Under the address: sent or failed, and nothing at all when not tested yet."""
     with patch("smtplib.SMTP_SSL") as mock_smtp:
-        dialog.confirm_button.invoke()
-        _finish_job(app)
+        connection = mock_smtp.return_value.__enter__.return_value
+        ready.controller.send_test_emails(names=["Bob"])
+        connection.sendmail.side_effect = smtplib.SMTPException("no")
+        ready.controller.send_test_emails(names=["Charlie"])
 
-    connection = mock_smtp.return_value.__enter__.return_value
-    assert [call.args[1] for call in connection.sendmail.call_args_list] == ["bob@example.com"]
+    ready.refresh()
+
+    now = datetime.now()
+    today = ready.catalog.date(now.day, now.month)
+    notes = [_texts(ready.people.rows[name].notes) for name in NAMES]
+    assert notes == [
+        [],
+        [ready.t("gui.note_check_ok", date=today)],
+        [ready.t("gui.note_check_failed", date=today)],
+    ]
 
 
-def test_with_nobody_ticked_the_test_email_cannot_be_sent(app: SantaApp) -> None:
-    """The button stays off until somebody is ticked, and goes off again without anybody."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
+def test_an_empty_event_says_what_to_do(app: SantaApp) -> None:
+    """The hints are there only while there is nothing to show."""
+    hints = {app.t("gui.people_empty"), app.t("gui.restrictions_empty")}
+    app.controller.add_restriction("Alice", "Bob")
+    app.refresh()
+    assert not hints & set(_texts(app.content))
+
+    app.controller.create_event("Office")
+    app.refresh()
+
+    assert hints <= set(_texts(app.content))
+
+
+def test_the_restriction_window_adds_a_pair(app: SantaApp) -> None:
+    """Pick two people in the separate window: the pair is saved, and shown on both."""
+    dialog = app.people.add_restriction()
+    assert dialog is not None
+    dialog.first.set("Alice")
+    dialog.second.set("Bob")
+
+    dialog.submit()
+
+    assert app.controller.data.restrictions == [["Alice", "Bob"]]
+    assert app.t("gui.pair", first="Alice", second="Bob") in _texts(app.content)
+    app.people.pair_buttons["Alice", "Bob"].invoke()
+    assert app.controller.data.restrictions == []
+    assert app.people.pair_buttons == {}
+
+
+def test_the_earlier_draws_rule_has_its_switch(app: SantaApp) -> None:
+    """Untick it and it is saved, with a note that says it is off."""
+    assert app.people.avoid_past.get()
+    assert app.t("gui.past_draws_none") in _texts(app.content)
+
+    app.people.avoid_past.set(False)
+    app.people.toggle_past_draws()
+
+    assert not app.controller.data.event.avoid_past_draws
+    assert not app.people.avoid_past.get()
+    assert app.t("gui.past_draws_off") in _texts(app.content)
+
+
+def test_a_switch_that_cannot_be_saved_goes_back(app: SantaApp) -> None:
+    """What is on screen is what is saved, always."""
+    app.people.avoid_past.set(False)
+    with patch.object(app.controller, "set_avoid_past_draws", side_effect=OSError("disk full")):
+        app.people.toggle_past_draws()
+    assert app.people.avoid_past.get()
+
+    app.show("gift")
+    assert app.wishes.switch is not None
+    app.wishes.switch.set(True)
+    with patch.object(app.controller, "set_ask_wishes", side_effect=OSError("disk full")):
+        app.wishes.toggle()
+    assert not app.wishes.switch.get()
+    assert len(_messages(app)) >= 2
+
+
+def test_the_switch_is_never_pushed_out_of_a_low_window(app: SantaApp) -> None:
+    """Packed before the list, so the list is what gives up its height."""
+    area = app.people.area
+    packed = area.master.pack_slaves()
+
+    panel = next(w for w in packed if app.t("gui.avoid_past_draws") in _texts(w))
+
+    assert panel.pack_info()["side"] == "bottom"
+    assert packed.index(panel) < packed.index(area)
+
+
+# -- the gift ----------------------------------------------------------------
+
+
+def test_the_gift_is_saved_as_it_is_typed(app: SantaApp) -> None:
+    """No button to remember: the preview and the file follow the fields."""
+    app.show("gift")
+    app.gift.no_max.set(False)
+    for field, value in ((app.gift.day, "24"), (app.gift.minimum, "15"), (app.gift.maximum, "30")):
+        field.set(value)
+    assert app.gift._pending is not None, "it waits for the last key"
+
+    assert app.gift.flush() == ""
+
+    gift = GuiController(app_paths()).data.gift
+    assert (gift.exchange_day, gift.min_budget, gift.max_budget) == (24, 15, 30)
+    preview = str(app.gift.preview.cget("text"))
+    assert all(number in preview for number in ("24", "15", "30"))
+    assert app.status.cget("text") == app.t("gui.saved")
+
+
+def test_what_was_just_typed_is_not_lost_by_leaving(app: SantaApp) -> None:
+    """Going to another step, or to the events, saves it first."""
+    app.show("gift")
+    app.gift.day.set("20")
     app.show("draw")
-    dialog = app.pick_test_emails()
-    assert dialog is not None
+    assert app.controller.data.gift.exchange_day == 20
 
-    with patch("smtplib.SMTP_SSL") as mock_smtp:
-        dialog.confirm_button.invoke()
-        assert not app.busy
-        dialog.tick_all(True)
-        assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
-        assert dialog.confirm_button.enabled
-        dialog.tick_all(False)
-        dialog.confirm_button.invoke()
-
-    assert not app.busy
-    mock_smtp.assert_not_called()
+    app.show("gift")
+    app.gift.day.set("21")
+    assert app.open_events() is not None
+    assert app.controller.data.gift.exchange_day == 21
 
 
-def test_the_test_email_list_leaves_out_who_does_not_take_part(app: SantaApp) -> None:
-    """Only this event's players are offered; with none, or no sender, it does not open."""
-    assert app.pick_test_emails() is None, "no sender yet"
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    app.controller.set_active("Bob", False)
+def test_a_wrong_value_is_explained_and_not_saved(app: SantaApp) -> None:
+    """Beside the field and, when it is left like that, in the footer of the next step."""
+    app.show("gift")
+    before = app.controller.data.gift
 
-    dialog = app.pick_test_emails()
+    app.gift.minimum.set("a lot")
+    problem = app.gift.flush()
 
-    assert dialog is not None
-    assert [name for name, *_ in dialog.people] == ["Alice", "Charlie"]
+    assert problem
+    assert app.gift.problem.cget("text") == problem
+    assert app.controller.data.gift == before
+
+    app.gift.minimum.set("plenty")
+    app.show("draw")
+    assert app.status.cget("text") == problem
+    assert app.controller.data.gift == before
+
+
+def test_no_maximum_locks_its_field(app: SantaApp) -> None:
+    """It comes back when a maximum is wanted, and not before a delivery is over."""
+    app.show("gift")
+    app.gift.no_max.set(True)
+    app.gift._sync_max_box()
+    assert app.gift.max_box.instate(["disabled"])
+
+    app.set_busy(True)
+    assert all(field.instate(["disabled"]) for field in app.gift._fields)
+    app.set_busy(False)
+
+    assert app.gift.max_box.instate(["disabled"])
+    assert sum(field.instate(["disabled"]) for field in app.gift._fields) == 1
 
 
 # -- ideas -------------------------------------------------------------------
 
 
 @pytest.fixture
-def ideas(app: SantaApp) -> SantaApp:
-    """The Ideas view with the step on and everybody already asked."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    app.controller.set_ask_wishes(True)
+def ideas(ready: SantaApp) -> SantaApp:
+    """The gift step with the ideas on and everybody already asked."""
+    ready.controller.set_ask_wishes(True)
     with patch("smtplib.SMTP_SSL"):
-        app.wishes.desk.ask([name for name, _ in PEOPLE])
-    app.show("wishes")
-    return app
+        ready.wishes.desk.ask(NAMES)
+    ready.show("gift")
+    return ready
 
 
 def _reply(app: SantaApp, name: str, text: str) -> FakeMailbox:
@@ -232,17 +524,10 @@ def _reply(app: SantaApp, name: str, text: str) -> FakeMailbox:
     return mailbox
 
 
-def _shown(app: SantaApp) -> list[tuple[str, ...]]:
-    """The rows of the Ideas table."""
-    tree = app.wishes.tree
-    assert tree is not None
-    return [tuple(tree.item(iid, "values")) for iid in tree.get_children()]
-
-
-def test_the_ideas_step_has_its_switch(app: SantaApp) -> None:
-    """Off, the section is only the switch and the Draw view has no such step."""
-    app.show("wishes")
-    assert app.wishes.tree is None
+def test_the_ideas_have_their_switch(app: SantaApp) -> None:
+    """Off, there is only the switch, and the draw's list says they are not asked for."""
+    app.show("gift")
+    assert _list_in(app.content) is None
     assert app.action_buttons == []
     assert app.wishes.switch is not None and not app.wishes.switch.get()
 
@@ -250,7 +535,7 @@ def test_the_ideas_step_has_its_switch(app: SantaApp) -> None:
     app.wishes.toggle()
 
     assert app.controller.data.event.ask_wishes
-    assert app.wishes.tree is not None
+    assert [row[0] for row in _rows(app.content)] == NAMES
     app.show("draw")
     assert app.t("gui.step_wishes") in _texts(app.content)
 
@@ -258,12 +543,12 @@ def test_the_ideas_step_has_its_switch(app: SantaApp) -> None:
 def test_asking_for_ideas_offers_whoever_has_not_been_asked(app: SantaApp) -> None:
     """They come ticked; once asked, a tick means sending it again."""
     app.controller.set_ask_wishes(True)
-    app.show("wishes")
+    app.show("gift")
     assert app.wishes.pick_ask() is None, "no sender yet"
     app.controller.save_sender("sender@gmail.com", "app-password")
     dialog = app.wishes.pick_ask()
     assert dialog is not None
-    assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
+    assert dialog.chosen() == NAMES
     dialog.toggle(2)
 
     with patch("smtplib.SMTP_SSL") as mock_smtp:
@@ -283,7 +568,7 @@ def test_asking_for_ideas_offers_whoever_has_not_been_asked(app: SantaApp) -> No
 def test_the_reminder_is_for_whoever_has_not_answered(ideas: SantaApp) -> None:
     """Alice said it already: she is offered, but not ticked."""
     with patch("imaplib.IMAP4_SSL", _reply(ideas, "Alice", "Una bufanda")):
-        ideas.wishes.read()
+        ideas.wishes.buttons["read"].invoke()
         _finish_job(ideas)
 
     dialog = ideas.wishes.pick_reminder()
@@ -300,13 +585,12 @@ def test_reading_the_replies_shows_them(ideas: SantaApp) -> None:
         ideas.wishes.read()
         _finish_job(ideas)
 
-    rows = _shown(ideas)
-    assert [row[0] for row in rows] == ["Alice", "Bob", "Charlie"]
-    assert rows[1][1:3] == (ideas.t("wishes.state_ideas"), "Un libro")
+    rows = _rows(ideas.content)
+    assert [row[0] for row in rows] == NAMES
+    assert rows[1][1:3] == [ideas.t("wishes.state_ideas"), "Un libro"]
     for index, row in enumerate(rows):
-        others = [name for i, (name, _) in enumerate(PEOPLE) if i != index]
+        others = [name for name in NAMES if name != NAMES[index]]
         assert not any(name in " ".join(row) for name in others)
-    assert ideas.status is not None
     assert ideas.status.cget("text") == ideas.t("wishes.read_new", names="Bob")
 
 
@@ -318,7 +602,6 @@ def test_a_mailbox_that_cannot_be_read_is_explained(ideas: SantaApp) -> None:
         ideas.wishes.read()
         _finish_job(ideas)
 
-    assert ideas.status is not None
     assert ideas.status.cget("text") == ideas.t("wishes.error_mailbox")
 
 
@@ -329,9 +612,7 @@ def test_the_ideas_can_be_corrected_in_their_window(ideas: SantaApp) -> None:
         _finish_job(ideas)
 
     def opened() -> WishDialog:
-        assert ideas.wishes.tree is not None
-        ideas.wishes.tree.selection_set("1")
-        dialog = ideas.wishes.open_person()
+        dialog = ideas.wishes.open_person("Bob")
         assert dialog is not None
         return dialog
 
@@ -342,22 +623,22 @@ def test_the_ideas_can_be_corrected_in_their_window(ideas: SantaApp) -> None:
     assert "Un livro" in dialog.wrote.get("1.0", "end")
     dialog.text.replace("1.0", "end", "Un libro")
     dialog.save()
-    assert _shown(ideas)[1][2] == "Un libro"
+    assert _rows(ideas.content)[1][2] == "Un libro"
 
     opened().restore()
-    assert _shown(ideas)[1][2] == "Un livro"
+    assert _rows(ideas.content)[1][2] == "Un livro"
 
 
 def test_the_last_replies_are_read_before_sending(ideas: SantaApp) -> None:
     """A change of mind an hour ago counts. Then it asks, as always, and sends nothing yet."""
     asked: list[str] = []
     with (
-        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch.object(ideas.draw, "confirm_send", side_effect=asked.append),
         patch("smtplib.SMTP_SSL") as mock_smtp,
         patch("imaplib.IMAP4_SSL", _reply(ideas, "Alice", "Una bufanda")),
     ):
         ideas.show("draw")
-        assert ideas.ask_send() is None
+        assert ideas.draw.ask_send() is None
         _finish_job(ideas)
 
     assert asked == [ideas.t("wishes.send_summary", ideas=1, unsure=0, none=2)]
@@ -368,10 +649,10 @@ def test_not_being_able_to_read_does_not_stop_the_draw(ideas: SantaApp) -> None:
     """The question says why, and the organiser decides."""
     asked: list[str] = []
     with (
-        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch.object(ideas.draw, "confirm_send", side_effect=asked.append),
         patch("imaplib.IMAP4_SSL", side_effect=OSError("no route")),
     ):
-        ideas.ask_send()
+        ideas.draw.ask_send()
         _finish_job(ideas)
 
     assert len(asked) == 1
@@ -382,10 +663,10 @@ def test_a_surprise_while_reading_does_not_stop_the_draw_either(ideas: SantaApp)
     """Not only the errors somebody thought of: the question comes all the same."""
     asked: list[str] = []
     with (
-        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch.object(ideas.draw, "confirm_send", side_effect=asked.append),
         patch.object(ideas.wishes.desk, "read", side_effect=IndexError("odd")),
     ):
-        ideas.ask_send()
+        ideas.draw.ask_send()
         _finish_job(ideas)
 
     assert len(asked) == 1
@@ -393,179 +674,241 @@ def test_a_surprise_while_reading_does_not_stop_the_draw_either(ideas: SantaApp)
 
 
 def test_damaged_ideas_are_explained_and_can_be_asked_for_again(ideas: SantaApp) -> None:
-    """No table that looks as if nobody had answered, and no question to send the draw."""
+    """No list that looks as if nobody had answered, and no question to send the draw."""
     ideas.controller.wish_store.path.write_text("not json", encoding="utf-8")
 
-    ideas.show("wishes")
+    ideas.show("gift")
 
     assert ideas.t("wishes.error_damaged") in _texts(ideas.content)
-    assert ideas.wishes.tree is None
-    assert len(ideas.action_buttons) == 1
+    assert _list_in(ideas.content) is None
+    assert ideas.action_buttons == [ideas.wishes.buttons["ask"]]
     dialog = ideas.wishes.pick_ask()
     assert dialog is not None
-    assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
+    assert dialog.chosen() == NAMES
 
     with (
-        patch.object(ideas, "confirm_send") as confirm,
+        patch.object(ideas.draw, "confirm_send") as confirm,
         patch.object(ideas, "message") as message,
     ):
-        ideas.ask_send()
+        ideas.draw.ask_send()
         _finish_job(ideas)
     confirm.assert_not_called()
     message.assert_called_once_with(ideas.t("wishes.error_damaged"))
 
 
 def test_once_the_draw_is_sent_the_ideas_can_only_be_read(ideas: SantaApp) -> None:
-    """No button works but the one to look, and what it opens cannot be edited."""
+    """No button works but the ones to look, and what they open cannot be edited."""
     with patch("smtplib.SMTP_SSL"):
         ideas.controller.send()
-    ideas.show("wishes")
+    ideas.show("gift")
 
     assert ideas.t("wishes.locked") in _texts(ideas.content)
-    assert ideas.action_buttons == []
-    assert ideas.wishes.tree is not None
-    ideas.wishes.tree.selection_set("0")
-    dialog = ideas.wishes.open_person()
+    assert ideas.action_buttons == list(ideas.wishes.see.values())
+    assert ideas.wishes.buttons == {}
+    assert list(ideas.wishes.see) == NAMES
+    dialog = ideas.wishes.open_person("Alice")
     assert dialog is not None
     assert (dialog.on_save, dialog.on_restore) == (None, None)
     assert str(dialog.text.cget("state")) == "disabled"
 
 
-def test_the_header_snow_stops_when_the_window_closes(app: SantaApp) -> None:
-    """No animation callback is left behind once the header is gone."""
-    app.header.destroy()
-
-    assert app.header._after_id is None
+# -- the draw ----------------------------------------------------------------
 
 
-def test_the_person_window_can_leave_someone_out(app: SantaApp) -> None:
-    """Untick 'Takes part' in the window: listed, but out of this event's draw."""
-    dialog = app.add_person()
-    dialog.name.set("Diana")
-    dialog.email.set("diana@example.com")
-    dialog.active.set(False)
-
-    dialog.submit()
-
-    assert [p.name for p in app.controller.data.event.players] == ["Alice", "Bob", "Charlie"]
-    assert "Diana" in [p.name for p in app.controller.data.participants]
-
-
-def test_the_takes_part_box_toggles_in_place(app: SantaApp) -> None:
-    """The row and the count change without rebuilding the list."""
-    app.show("people")
-    tree = app.people_tree
-    tree.selection_set("1")
-
-    app.toggle_person()
-
-    assert app.people_tree is tree, "the list was not rebuilt"
-    assert tree.item("1", "values")[2] == app.t("gui.takes_part_no")
-    assert app.people_count.cget("text") == app.t("gui.people_count", active=2, count=3)
-    assert not app.controller.data.participants[1].active
-
-
-def test_a_new_event_is_made_in_its_window_and_opened(app: SantaApp) -> None:
-    """New event copying the open one: the sidebar and every section switch to it."""
-    app.show("events")
-    dialog = app.add_event()
-    dialog.name.set("Reyes")
-    assert dialog.source() == app.controller.data.event.id, "copies the open event by default"
-
-    dialog.submit()
-
-    assert app.controller.data.event.name == "Reyes"
-    assert [p.name for p in app.controller.data.participants] == ["Alice", "Bob", "Charlie"]
-    assert app.event_choice.get() == "Reyes"
-    assert list(app.event_picker.cget("values")) == ["Navidad", "Reyes"]  # type: ignore[union-attr]
-
-
-def test_a_new_event_can_start_empty(app: SantaApp) -> None:
-    """'Start from scratch' copies nobody."""
-    dialog = app.add_event()
-    dialog.name.set("Amigos")
-    dialog.start.set(dialog.choices[0][0])
-
-    dialog.submit()
-
-    assert app.controller.data.event.name == "Amigos"
-    assert app.controller.data.participants == []
-
-
-def test_the_sidebar_chooser_opens_another_event(app: SantaApp) -> None:
-    """Pick an event at the top of the menu: the open view shows its people."""
-    christmas = app.controller.data.event.name
-    app.controller.create_event("Reyes")
-    app.sync_event_picker()
-    app.show("people")
-    assert app.people_tree.get_children() == ()
-
-    app.event_choice.set(christmas)
-    app.pick_event()
-
-    assert app.controller.data.event.name == christmas
-    assert len(app.people_tree.get_children()) == len(PEOPLE)
-
-
-def test_removing_an_event_asks_first(app: SantaApp) -> None:
-    """Nothing is deleted until the confirmation; then it is gone from the chooser too."""
-    app.controller.create_event("Reyes")
-    app.show("events")
-    app.event_tree.selection_set("1")
-
-    dialog = app.remove_event()
-    assert dialog is not None
-    assert [e.name for e in app.controller.data.events] == ["Navidad", "Reyes"]
-
-    dialog.confirm()
-
-    assert [e.name for e in app.controller.data.events] == ["Navidad"]
-    assert list(app.event_picker.cget("values")) == ["Navidad"]  # type: ignore[union-attr]
-
-
-def test_the_only_event_is_not_offered_for_deletion(app: SantaApp) -> None:
-    """With a single event the window explains instead of asking."""
-    app.show("events")
-    app.event_tree.selection_set("0")
-
-    assert app.remove_event() is None
-    assert len(app.controller.data.events) == 1
-
-
-def _texts(widget: tk.Misc) -> list[str]:
-    """Every text on screen under a widget."""
-    found = [str(widget.cget("text"))] if isinstance(widget, tk.Label) else []
-    for child in widget.winfo_children():
-        found += _texts(child)
-    return found
-
-
-def test_the_draw_view_blocks_the_delivery_until_it_can_work(app: SantaApp) -> None:
-    """No sender yet: the button is off and the step says what to complete."""
+def test_the_draw_cannot_be_sent_until_everything_is_there(app: SantaApp) -> None:
+    """No sender yet: the button is off, the list says so and leads to where it is solved."""
     app.show("draw")
 
-    assert app.t("gui.sender_missing") in _texts(app.content)
-    assert app.t("gui.step_send_blocked") in _texts(app.content)
-    assert len(app.action_buttons) == 3, "sending is not one of the live buttons"
+    shown = _texts(app.content)
+    assert app.t("gui.draw_not_ready") in shown
+    assert app.t("gui.send_draw_blocked") in shown
+    send = app.draw.send_button
+    assert send is not None and not send.enabled
+    assert send not in app.action_buttons
+
+    app.draw.checks["sender"].invoke()
+    assert isinstance(app.settings, SettingsDialog)
+    app.settings.address.set("sender@gmail.com")
+    app.settings.password.set("app-password")
+    assert app.settings.save_account()
+
+    assert app.t("gui.draw_ready") in _texts(app.content)
+    assert app.t("gui.send_draw", count=3) in _texts(app.content)
+    assert app.draw.send_button is not None and app.draw.send_button.enabled
 
 
-def test_sending_twice_warns_that_everyone_gets_somebody_else(app: SantaApp) -> None:
-    """The mistake to prevent: a second draw on top of one that already went out."""
+@pytest.mark.parametrize(("step", "view"), [("people", "people"), ("gift", "gift")])
+def test_the_list_before_sending_leads_to_each_step(app: SantaApp, step: str, view: str) -> None:
+    """Each thing to look over has the button that goes and changes it."""
+    app.show("draw")
+
+    app.draw.checks[step].invoke()
+
+    assert app.view == view
+
+
+def test_the_test_draw_shows_nothing_until_it_is_asked_for(app: SantaApp) -> None:
+    """The result needs its button, a warning and a second click; no name before that."""
+    app.show("draw")
+    assert not app.draw.trials["result"].enabled
+    assert not app.draw.trials["email"].enabled
+
+    app.draw.trials["draw"].invoke()
+
+    assert app.draw.trials["result"].enabled
+    assert app.draw.trials["email"].enabled
+    assert app.status.cget("text") == app.t("gui.test_ready")
+    assert "→" not in " ".join(_texts(app.content))
+    dialog = app.draw.show_test_result()
+    assert dialog is not None
+    assert not dialog.revealed
+    assert app.draw.show_email_preview() is not None
+
+
+def test_the_test_email_goes_only_to_the_people_ticked(ready: SantaApp) -> None:
+    """'Test email to...': tick Bob, confirm, and only Bob is written to."""
+    ready.show("draw")
+    dialog = ready.draw.pick_test_emails()
+    assert dialog is not None
+    assert [name for name, *_ in dialog.people] == NAMES
+    assert dialog.chosen() == [], "nobody is ticked until the organiser does it"
+
+    dialog.toggle(1)
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        dialog.confirm_button.invoke()
+        _finish_job(ready)
+
+    connection = mock_smtp.return_value.__enter__.return_value
+    assert [call.args[1] for call in connection.sendmail.call_args_list] == ["bob@example.com"]
+
+
+def test_with_nobody_ticked_the_test_email_cannot_be_sent(ready: SantaApp) -> None:
+    """The button stays off until somebody is ticked, and goes off again without anybody."""
+    ready.show("draw")
+    dialog = ready.draw.pick_test_emails()
+    assert dialog is not None
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        dialog.confirm_button.invoke()
+        assert not ready.busy
+        dialog.tick_all(True)
+        assert dialog.chosen() == NAMES
+        assert dialog.confirm_button.enabled
+        dialog.tick_all(False)
+        dialog.confirm_button.invoke()
+
+    assert not ready.busy
+    mock_smtp.assert_not_called()
+
+
+def test_the_test_email_list_leaves_out_who_does_not_take_part(app: SantaApp) -> None:
+    """Only this event's players are offered; with none, or no sender, it does not open."""
+    assert app.draw.pick_test_emails() is None, "no sender yet"
     app.controller.save_sender("sender@gmail.com", "app-password")
-    first = app.ask_send()
+    app.controller.set_active("Bob", False)
+
+    dialog = app.draw.pick_test_emails()
+
+    assert dialog is not None
+    assert [name for name, *_ in dialog.people] == ["Alice", "Charlie"]
+
+
+def test_sending_twice_warns_that_everyone_gets_somebody_else(ready: SantaApp) -> None:
+    """The mistake to prevent: a second draw on top of one that already went out."""
+    first = ready.draw.ask_send()
     assert first is not None
-    assert first.title() == app.t("gui.confirm_send_title")
+    assert first.title() == ready.t("gui.confirm_send_title")
     first.close()
 
     with patch("smtplib.SMTP_SSL"):
-        app.controller.send()
-    app.show("draw")
+        ready.controller.send()
+    ready.show("draw")
 
-    second = app.ask_send()
+    second = ready.draw.ask_send()
     assert second is not None
-    assert second.title() == app.t("gui.confirm_again_title")
-    assert app.t("gui.send_again") in _texts(app.content)
-    assert app.t("gui.send_emails") not in _texts(app.content)
+    assert second.title() == ready.t("gui.confirm_again_title")
+    assert ready.t("gui.send_again") in _texts(ready.content)
+    assert ready.t("gui.send_draw", count=3) not in _texts(ready.content)
+
+
+def test_after_sending_the_step_says_how_each_email_went(ready: SantaApp) -> None:
+    """The whole way: the button, the question, the emails and one row per person."""
+    ready.show("draw")
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        connection = mock_smtp.return_value.__enter__.return_value
+        connection.sendmail.side_effect = lambda _sender, to, _message: (
+            (_ for _ in ()).throw(smtplib.SMTPException("no")) if to == "bob@example.com" else {}
+        )
+        question = ready.draw.ask_send()
+        assert question is not None
+        question.confirm()
+        _finish_job(ready)
+
+    rows = _rows(ready.content)
+    assert [row[0] for row in rows] == NAMES
+    statuses = [ready.t(f"gui.status_{status}") for status in ("sent", "failed", "sent")]
+    assert [row[2] for row in rows] == statuses
+    assert ready.t("gui.sent_missing", names="Bob") in _texts(ready.content)
+    for name, row in zip(NAMES, rows, strict=True):
+        assert not any(other in " ".join(row) for other in NAMES if other != name)
+    assert ready.draw.earlier == [], "the draw just sent is not an earlier one"
+
+
+def test_one_email_is_sent_again_as_it_was(ready: SantaApp) -> None:
+    """The button of the row repeats that person's, with the same draw."""
+    with patch("smtplib.SMTP_SSL"):
+        ready.controller.send()
+    record = ready.controller.current_draw()
+    assert record is not None
+    ready.show("draw")
+
+    question = ready.draw.ask_resend_one(record, "Bob")
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        question.confirm()
+        _finish_job(ready)
+
+    connection = mock_smtp.return_value.__enter__.return_value
+    assert [call.args[1] for call in connection.sendmail.call_args_list] == ["bob@example.com"]
+    after = ready.controller.current_draw()
+    assert after is not None
+    assert after.assignments == record.assignments
+
+
+def test_an_earlier_draw_lists_its_people_without_their_receivers(
+    root: tk.Tk, ready: SantaApp
+) -> None:
+    """Name, address and status per person; the result stays behind its warning."""
+    with patch("smtplib.SMTP_SSL"):
+        GuiController(app_paths(), lambda: datetime(2026, 12, 1)).send()
+    later = SantaApp(root, GuiController(app_paths(), lambda: datetime(2027, 11, 1)))
+    later.show("draw")
+    assert len(later.draw.earlier) == 1
+    assert later.t("gui.draw_ready") in _texts(later.content), "a new year, a new draw"
+
+    dialog = later.draw.open_record(later.draw.records[0])
+
+    rows = _rows(dialog)
+    assert sorted(row[0] for row in rows) == NAMES
+    assert all(len(row) == 3 for row in rows), "no receiver column"
+    for row in rows:
+        assert not any(other in " ".join(row) for other in NAMES if other != row[0])
+    assert sorted(dialog.resend) == NAMES
+    assert not dialog.reveal().revealed, "the result needs a second click to show"
+
+
+def test_a_draw_that_had_to_swap_somebody_says_so(
+    root: tk.Tk, ready: SantaApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three people, second year: the message after sending carries the warning."""
+    with patch("smtplib.SMTP_SSL"):
+        GuiController(app_paths(), lambda: datetime(2026, 12, 1)).send()
+        later = SantaApp(root, GuiController(app_paths(), lambda: datetime(2027, 12, 1)))
+        shown: list[str] = []
+        monkeypatch.setattr(later, "report", lambda text, ok=False: shown.append(text))
+        later.finish("sent", later.controller.send())
+
+    assert len(shown) == 1
+    assert later.t("gui.sent_swapped") in shown[0]
 
 
 @pytest.mark.parametrize(
@@ -576,20 +919,65 @@ def test_sending_twice_warns_that_everyone_gets_somebody_else(app: SantaApp) -> 
     ],
 )
 def test_a_failed_connection_is_explained_in_plain_words(
-    app: SantaApp, error: Exception, key: str
+    ready: SantaApp, error: Exception, key: str
 ) -> None:
     """Not 'something went wrong: [Errno 11001]'. Nothing was sent, and it says so."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    app.show("draw")
+    ready.show("draw")
 
     with patch("smtplib.SMTP_SSL") as mock_smtp:
         mock_smtp.return_value.__enter__.side_effect = error
-        app.start_send()
-        _finish_job(app)
+        ready.draw.start_send()
+        _finish_job(ready)
 
-    assert app.status is not None
-    assert app.status.cget("text") == app.t(key)
-    assert app.controller.history_records() == []
+    assert ready.status.cget("text") == ready.t(key)
+    assert ready.controller.history_records() == []
+
+
+# -- while something is being sent -------------------------------------------
+
+
+def test_nothing_else_can_start_during_a_delivery(ready: SantaApp) -> None:
+    """A click on the open step used to rebuild it with its buttons alive again."""
+    ready.show("draw")
+    release = threading.Event()
+    ready.run_in_background("checked", release.wait)
+    buttons, progress = ready.action_buttons, ready.progress
+    banner = [ready.header.event_button, ready.header.settings_button]
+
+    ready.header.tabs["draw"]._command()
+    ready.header.tabs["people"]._command()
+    ready.run_in_background("checked", lambda: pytest.fail("a second job started"))
+
+    assert ready.view == "draw"
+    assert ready.action_buttons is buttons, "the view was not rebuilt"
+    assert ready.progress is progress
+    assert buttons and not any(button.enabled for button in [*buttons, *banner])
+    assert ready.open_events() is None
+    assert ready.open_settings() is None
+
+    release.set()
+    _finish_job(ready)
+    assert all(button.enabled for button in [*ready.action_buttons, *banner])
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_every_button_that_would_do_nothing_looks_dead(ideas: SantaApp, view: str) -> None:
+    """On any step, while something is going on, and all of them back afterwards."""
+
+    def alive(widget: tk.Misc) -> list[str]:
+        own = [str(widget["text"])] if isinstance(widget, FlatButton) and widget.enabled else []
+        return own + [text for child in widget.winfo_children() for text in alive(child)]
+
+    ideas.controller.add_group("The Smiths", ["Alice", "Bob"])
+    ideas.controller.add_restriction("Alice", "Charlie")
+    ideas.show(view)
+    before = alive(ideas.frame)
+
+    ideas.set_busy(True)
+    assert alive(ideas.frame) == []
+
+    ideas.set_busy(False)
+    assert alive(ideas.frame) == before
 
 
 def test_closing_during_a_delivery_explains_why_not(app: SantaApp) -> None:
@@ -607,148 +995,189 @@ def test_closing_during_a_delivery_explains_why_not(app: SantaApp) -> None:
     assert not notice.winfo_exists()
 
 
-def test_participants_shows_how_the_test_email_went(app: SantaApp) -> None:
-    """One column more: sent, failed or not tested yet."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    with patch("smtplib.SMTP_SSL"):
-        app.controller.send_test_emails(names=["Bob"])
-
-    app.show("people")
-
-    column = [app.people_tree.item(iid, "values")[3] for iid in app.people_tree.get_children()]
-    assert column[0] == column[2] == app.t("gui.check_none")
-    assert column[1].startswith("✔")
+# -- events ------------------------------------------------------------------
 
 
-def test_an_empty_list_says_what_to_do(app: SantaApp) -> None:
-    """The hint is there only while the list is empty."""
-    app.show("people")
-    assert app.t("gui.people_empty") not in _texts(app.content)
-
-    app.controller.create_event("Office")
-    app.show("people")
-    assert app.t("gui.people_empty") in _texts(app.content)
-    app.show("restrictions")
-    assert app.t("gui.restrictions_empty") in _texts(app.content)
+def _events(app: SantaApp) -> EventsDialog:
+    dialog = app.open_events()
+    assert dialog is not None
+    return dialog
 
 
-def test_the_banner_names_the_open_event(app: SantaApp) -> None:
-    """It used to say Christmas whatever the event was."""
-    app.controller.create_event("Reyes")
-    app.show("people")
-
-    assert app.header._subtitle.startswith("Reyes")
-
-
-def test_the_snow_covers_the_whole_banner_behind_the_words(
-    app: SantaApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Spread over the real width, also after a resize, and never over the title."""
-    header = app.header
-    for width in (1000, 2000):
-        monkeypatch.setattr(header, "winfo_width", lambda width=width: width)
-        header._redraw()
-
-        xs = [header.coords(item)[0] for item, _, _ in header._flakes]
-        assert max(xs) > width * 0.7
-        assert min(xs) < width * 0.3
-    order = list(header.find_all())
-    assert max(order.index(item) for item, _, _ in header._flakes) < min(
-        order.index(item) for item in header.find_withtag("front")
-    )
-
-
-def test_the_window_grows_with_the_display_but_fits_in_it(
-    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On a laptop at 150 % the last step, the one that sends, must stay on screen."""
-    monkeypatch.setattr(root, "winfo_screenwidth", lambda: 1920)
-    monkeypatch.setattr(root, "winfo_screenheight", lambda: 1080)
-
-    monkeypatch.setattr(root, "winfo_fpixels", lambda _distance: 96.0)
-    assert window_size(root, 1060, 720) == (1060, 720)
-    monkeypatch.setattr(root, "winfo_fpixels", lambda _distance: 144.0)
-    assert window_size(root, 1060, 720) == (1590, 945)
-
-
-def test_nothing_else_can_start_during_a_delivery(app: SantaApp) -> None:
-    """A click on the open section used to rebuild it with its buttons alive again."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
-    app.show("draw")
-    release = threading.Event()
-    app.run_in_background("checked", release.wait)
-    buttons, progress = app.action_buttons, app.progress
-
-    app.nav["draw"]._command()
-    app.run_in_background("checked", lambda: pytest.fail("a second job started"))
-
-    assert app.action_buttons is buttons, "the view was not rebuilt"
-    assert app.progress is progress
-    assert not any(button.enabled for button in app.action_buttons)
-
-    release.set()
-    _finish_job(app)
-    assert all(button.enabled for button in app.action_buttons)
-
-
-def test_saving_somebody_elses_address_is_pointed_out(app: SantaApp) -> None:
-    """Saved all the same, with a warning under the list instead of the usual tick."""
-    app.show("people")
-    dialog = app.add_person()
-    dialog.name.set("Diana")
-    dialog.email.set("alice@example.com")
+def test_a_new_event_is_made_in_its_window_and_opened(app: SantaApp) -> None:
+    """New event copying the open one: the banner and every step switch to it."""
+    events = _events(app)
+    dialog = events.add_event()
+    dialog.name.set("Reyes")
+    assert dialog.source() == app.controller.data.event.id, "copies the open event by default"
 
     dialog.submit()
 
-    assert app.status is not None
-    expected = app.t("gui.saved_shared", name="Diana", others="Alice")
-    assert app.status.cget("text") == expected
-    assert len(app.controller.data.participants) == len(PEOPLE) + 1
+    assert app.controller.data.event.name == "Reyes"
+    assert list(app.people.rows) == NAMES
+    assert app.header._event == "Reyes"
+    assert not events.winfo_exists()
+    assert [e.name for e in app.controller.data.events] == ["Navidad", "Reyes"]
 
 
-def _texts(widget: tk.Misc) -> list[str]:
-    """Every text shown under a widget."""
-    own = [str(widget.cget("text"))] if "text" in widget.keys() else []  # noqa: SIM118 - Tk
-    return own + [text for child in widget.winfo_children() for text in _texts(child)]
+def test_a_new_event_can_start_empty(app: SantaApp) -> None:
+    """'Start from scratch' copies nobody."""
+    dialog = _events(app).add_event()
+    dialog.name.set("Amigos")
+    dialog.start.set(dialog.choices[0][0])
+
+    dialog.submit()
+
+    assert app.controller.data.event.name == "Amigos"
+    assert app.controller.data.participants == []
 
 
-def test_the_earlier_draws_rule_has_its_switch(app: SantaApp) -> None:
-    """Restrictions: untick it and it is saved, with a note that says it is off."""
-    app.show("restrictions")
-    assert app.avoid_past.get()
-    assert app.t("gui.past_draws_none") in _texts(app.root)
+def test_another_event_is_opened_from_its_row(app: SantaApp) -> None:
+    """The step on screen shows its people, and the open one is marked in the list."""
+    christmas = app.controller.data.event
+    app.controller.create_event("Reyes")
+    app.refresh()
+    assert app.people.rows == {}
+    events = _events(app)
+    assert not events.rows[app.controller.data.event.id].open.enabled, "it is open already"
 
-    app.avoid_past.set(False)
-    app.toggle_past_draws()
+    events.rows[christmas.id].open.invoke()
 
-    assert not app.controller.data.event.avoid_past_draws
-    assert not app.avoid_past.get()
-    assert app.t("gui.past_draws_off") in _texts(app.root)
+    assert app.controller.data.event.name == christmas.name
+    assert list(app.people.rows) == NAMES
+    assert app.status.cget("text") == app.t("gui.event_opened", name=christmas.name)
 
 
-def test_a_draw_that_had_to_swap_somebody_says_so(
-    root: tk.Tk, app: SantaApp, monkeypatch: pytest.MonkeyPatch
+def test_an_event_is_renamed_from_its_row(app: SantaApp) -> None:
+    """The list stays open with the new name, and so does the banner."""
+    events = _events(app)
+    dialog = events.rename_event(app.controller.event_summaries()[0])
+    assert dialog.name.get() == "Navidad"
+    dialog.name.set("Oficina")
+
+    dialog.submit()
+
+    assert app.controller.data.event.name == "Oficina"
+    assert app.header._event == "Oficina"
+    assert "Oficina" in _texts(events)
+
+
+def test_removing_an_event_asks_first(app: SantaApp) -> None:
+    """Nothing is deleted until the confirmation; then it is gone from the list too."""
+    app.controller.create_event("Reyes")
+    events = _events(app)
+
+    dialog = events.remove_event(app.controller.event_summaries()[1])
+    assert dialog is not None
+    assert [e.name for e in app.controller.data.events] == ["Navidad", "Reyes"]
+
+    dialog.confirm()
+
+    assert [e.name for e in app.controller.data.events] == ["Navidad"]
+    assert list(events.rows) == [app.controller.data.event.id]
+
+
+def test_the_only_event_is_not_deleted(app: SantaApp) -> None:
+    """With a single event the window explains instead of asking."""
+    events = _events(app)
+
+    assert events.remove_event(app.controller.event_summaries()[0]) is None
+
+    assert app.t("errors.last_event") in _messages(app)
+    assert len(app.controller.data.events) == 1
+
+
+# -- settings ----------------------------------------------------------------
+
+
+def _settings(app: SantaApp) -> SettingsDialog:
+    dialog = app.open_settings()
+    assert dialog is not None
+    return dialog
+
+
+def test_switching_to_english_rebuilds_the_window(app: SantaApp) -> None:
+    """The language choice retitles everything, is saved and leaves the settings open."""
+    app.show("gift")
+    dialog = _settings(app)
+    dialog.language.set("English")
+
+    dialog.change_language()
+
+    assert app.root.title() == "Secret Santa"
+    assert app.controller.data.language == "en"
+    assert app.view == "gift"
+    assert not dialog.winfo_exists()
+    assert app.settings is not None and app.settings.winfo_exists()
+    assert app.settings.title() == app.t("gui.settings_title")
+
+
+def test_a_wrong_account_is_explained_in_the_settings(app: SantaApp) -> None:
+    """Nothing is saved, and the window keeps what was written."""
+    dialog = _settings(app)
+    assert dialog.status.cget("text") == app.t("gui.sender_missing")
+    dialog.address.set("not-an-email")
+    dialog.password.set("app-password")
+
+    assert not dialog.save_account()
+
+    assert not app.controller.has_credentials()
+    assert dialog.status.cget("text") not in ("", app.t("gui.sender_missing"))
+    assert dialog.address.get() == "not-an-email"
+
+
+@pytest.mark.parametrize(
+    ("error", "key"),
+    [(None, "gui.account_ok"), (smtplib.SMTPAuthenticationError(535, b"no"), "login_rejected")],
+)
+def test_checking_the_account_saves_it_and_sends_nothing(
+    app: SantaApp, error: Exception | None, key: str
 ) -> None:
-    """Three people, second year: the message after sending carries the warning."""
-    app.controller.save_sender("sender@gmail.com", "app-password")
+    """The answer comes back to the settings, where the question was asked."""
+    dialog = _settings(app)
+    dialog.address.set("sender@gmail.com")
+    dialog.password.set("app-password")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        mock_smtp.return_value.__enter__.side_effect = error
+        dialog.check_account()
+        assert not dialog.save_button.enabled
+        assert dialog.status.cget("text") == app.t("gui.checking")
+        _finish_job(app)
+
+    expected = app.t(key if error is None else f"errors.{key}")
+    assert dialog.status.cget("text") == expected
+    assert app.controller.sender() == "sender@gmail.com"
+    assert dialog.save_button.enabled
+    mock_smtp.return_value.__enter__.return_value.sendmail.assert_not_called()
+
+
+def test_the_answer_reaches_the_footer_once_the_settings_are_closed(ready: SantaApp) -> None:
+    """Checking takes a moment: closing the window meanwhile loses nothing."""
+    dialog = _settings(ready)
+
     with patch("smtplib.SMTP_SSL"):
-        GuiController(app_paths(), lambda: datetime(2026, 12, 1)).send()
-        later = SantaApp(root, GuiController(app_paths(), lambda: datetime(2027, 12, 1)))
-        shown: list[str] = []
-        monkeypatch.setattr(later, "report", lambda text, ok=False: shown.append(text))
-        later.finish("sent", later.controller.send())
+        dialog.check_account()
+        dialog.close()
+        _finish_job(ready)
 
-    assert len(shown) == 1
-    assert later.t("gui.sent_swapped") in shown[0]
+    assert ready.status.cget("text") == ready.t("gui.account_ok")
 
 
-def test_the_switch_is_never_pushed_out_of_a_low_window(app: SantaApp) -> None:
-    """Packed before the list, so the list is what gives up its height."""
-    app.show("restrictions")
-    pairs = app.restriction_tree.master
-    packed = pairs.master.pack_slaves()
+def test_the_password_is_hidden_until_it_is_asked_for(ready: SantaApp) -> None:
+    """Somebody may be looking over the organiser's shoulder."""
+    dialog = _settings(ready)
 
-    panel = next(w for w in packed if app.t("gui.avoid_past_draws") in _texts(w))
+    assert dialog.password_entry.cget("show") == "•"
+    assert "app-password" not in _texts(dialog)
 
-    assert panel.pack_info()["side"] == "bottom"
-    assert packed.index(panel) < packed.index(pairs)
+
+def test_the_tutorial_starts_from_the_settings(app: SantaApp) -> None:
+    """It closes the settings, so what the tour explains can be seen."""
+    dialog = _settings(app)
+
+    dialog.tutorial_button.invoke()
+
+    assert not dialog.winfo_exists()
+    assert app.tour is not None and app.tour.active
+    app.tour.finish()

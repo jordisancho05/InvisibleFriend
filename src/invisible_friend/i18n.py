@@ -102,3 +102,7 @@ class Catalog:
                 return value.format(**values) if values else value
         logger.warning("Missing text for %r", key)
         return key
+
+    def date(self, day: int, month: int) -> str:
+        """A day of the year with the month's name: "6 de enero", "January 6"."""
+        return self.text("email.date", day=day, month=self.text(f"months.{month}"))

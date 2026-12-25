@@ -7,6 +7,7 @@ checks that every one of them clears the WCAG AA contrast minimum of 4.5:1.
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -56,17 +57,25 @@ TEXT_PAIRS: tuple[tuple[str, str], ...] = tuple(
         ("text", "stripe"),
         ("text", "red_deep"),
         ("text", "sky_top"),
+        ("text", "sky_bottom"),
         ("text_muted", "bg"),
         ("text_muted", "surface"),
         ("text_muted", "surface_alt"),
+        ("text_muted", "stripe"),
         ("gold", "bg"),
         ("gold", "surface"),
         ("gold", "surface_alt"),
+        ("gold", "stripe"),
         ("gold", "sky_top"),
         ("red_text", "bg"),
         ("red_text", "surface"),
+        ("red_text", "surface_alt"),
+        ("red_text", "surface_hover"),
+        ("red_text", "stripe"),
         ("green_text", "bg"),
         ("green_text", "surface"),
+        ("green_text", "surface_alt"),
+        ("green_text", "stripe"),
         ("on_accent", "red"),
         ("on_accent", "red_hover"),
         ("on_accent", "green"),
@@ -86,14 +95,11 @@ _FONT_ROLES: dict[str, tuple[int, Literal["normal", "bold"], str]] = {
     "body": (10, "normal", "ui"),
     "small": (9, "normal", "ui"),
     "button": (10, "bold", "ui"),
-    "nav": (11, "normal", "ui"),
-    "nav_icon": (13, "normal", "symbol"),
 }
 
 _FAMILIES: dict[str, tuple[str, ...]] = {
     "ui": ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Ubuntu", "Cantarell", "DejaVu Sans"),
     "serif": ("Georgia", "Palatino Linotype", "Palatino", "DejaVu Serif", "Times New Roman"),
-    "symbol": ("Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", "Symbola"),
 }
 
 
@@ -148,6 +154,43 @@ class Fonts:
 
     def __getitem__(self, role: str) -> tkfont.Font:
         return self._fonts[role]
+
+
+def tick_image(root: tk.Misc, ticked: bool, enabled: bool = True) -> str:
+    """The name of the picture of a box to tick, drawn the first time it is asked for.
+
+    'clam' marks a ticked box with a cross, which reads as "no". The picture belongs to
+    the interpreter, so no widget has to keep it alive.
+    """
+    name = f"santa_tick_{'on' if ticked else 'off'}{'' if enabled else '_disabled'}"
+    if name in root.tk.splitlist(root.tk.call("image", "names")):
+        return name
+    size = round(17 * ui_scale(root))
+    line = size / 17
+    fill = PALETTE["surface_alt" if enabled else "surface"]
+    mark = PALETTE[("gold" if enabled else "disabled")]
+    edge = mark if ticked else PALETTE["text_muted" if enabled else "disabled"]
+    corners = [(0.24, 0.50), (0.42, 0.69), (0.77, 0.30)]
+    strokes = list(zip(corners, corners[1:], strict=False)) if ticked else []
+
+    def distance(x: float, y: float, start: tuple[float, float], end: tuple[float, float]) -> float:
+        """From the middle of a pixel to a stroke."""
+        (x1, y1), (x2, y2) = ((px * size, py * size) for px, py in (start, end))
+        along = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2)
+        along = min(max(along, 0), 1)
+        return math.hypot(x - x1 - along * (x2 - x1), y - y1 - along * (y2 - y1))
+
+    def pixel(column: int, row: int) -> str:
+        x, y = column + 0.5, row + 0.5
+        if min(x, y, size - x, size - y) < line:
+            return edge
+        near = min((distance(x, y, *stroke) for stroke in strokes), default=float(size))
+        return blend(fill, mark, min(max(line + 0.5 - near, 0), 1))
+
+    rows = (" ".join(pixel(column, row) for column in range(size)) for row in range(size))
+    root.tk.call("image", "create", "photo", name, "-width", size, "-height", size)
+    root.tk.call(name, "put", " ".join(f"{{{row}}}" for row in rows))
+    return name
 
 
 def apply_ttk_styles(root: tk.Misc, fonts: Fonts) -> None:
@@ -225,22 +268,36 @@ def apply_ttk_styles(root: tk.Misc, fonts: Fonts) -> None:
     root.option_add("*TCombobox*Listbox.selectForeground", p["text"])
     root.option_add("*TCombobox*Listbox.font", fonts["body"])
 
+    if "Santa.tick" not in style.element_names():
+        style.element_create(
+            "Santa.tick", "image", tick_image(root, False),
+            ("selected", "disabled", tick_image(root, True, enabled=False)),
+            ("disabled", tick_image(root, False, enabled=False)),
+            ("selected", tick_image(root, True)),
+            sticky="w", width=round(17 * ui_scale(root)) + SPACING["xs"],
+        )  # fmt: skip
     # One on a card (surface), one straight on the window or a dialog (bg).
     for name, surface in (("Santa.TCheckbutton", p["surface"]), ("Santa.Bg.TCheckbutton", p["bg"])):
         style.configure(
             name,
             background=surface,
             foreground=p["text"],
-            indicatorbackground=p["surface_alt"],
-            indicatorforeground=p["gold"],
-            indicatormargin=SPACING["xs"],
+            focuscolor=p["gold"],
+            padding=2,
             font=fonts["body"],
         )
         style.map(
-            name,
-            background=[("active", surface)],
-            indicatorbackground=[("selected", p["surface_alt"])],
+            name, background=[("active", surface)], foreground=[("disabled", p["text_muted"])]
         )
+        style.layout(
+            name,
+            [("Checkbutton.padding", {"sticky": "nswe", "children": [
+                ("Santa.tick", {"side": "left", "sticky": ""}),
+                ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                    ("Checkbutton.label", {"sticky": "nswe"}),
+                ]}),
+            ]})],
+        )  # fmt: skip
     style.configure(
         "Santa.Horizontal.TProgressbar",
         troughcolor=p["surface_alt"],
