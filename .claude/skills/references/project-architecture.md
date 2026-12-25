@@ -85,7 +85,8 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   An account with IMAP off raises `MailboxRefusedError`. Headers are taken as written (only the
   subject is decoded), and a message that cannot be understood comes back empty with `files=True`.
 - `replies.py` — pure text: `reply_text(message)` (plain or HTML) through `clean_reply()`, which drops
-  the quoted original, the "wrote:" line and the signature; `classify(text, name)` → `ideas`,
+  the quoted original, the "wrote:" line (known by its shape right above the quote, since it comes in
+  the language of whoever answers) and the signature; `classify(text, name)` → `ideas`,
   `unsure` (also "no, not that", kept because it changes what came before) or `nothing` (an "ok,
   thanks"), with the phrases of the catalogues' `wishes` section in
   every language; `reference(code, number)` / `number_in(subject, code)`.

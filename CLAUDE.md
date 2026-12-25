@@ -122,7 +122,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   as `(number, Reply)`; skips our own emails and automatic answers. A message that cannot be
   understood comes back empty with `files=True` (look at it in the mailbox): it never stops the rest.
 - `replies.py` — text only: `reply_text()` / `clean_reply()` (without the quoted original or the
-  signature), `classify(text, name)` → `ideas` / `unsure` (also "no, not that", which only
+  signature; the "X wrote:" line above it is known by its shape, who + when + colon, in any
+  language), `classify(text, name)` → `ideas` / `unsure` (also "no, not that", which only
   makes sense after what they wrote before) / `nothing` (just courtesy; its phrases are in the
   catalogues' `wishes` section, every language tried), `reference()` / `number_in()` (the subject's
   code, `BCDFGH-7`: one word per request, one number per person).

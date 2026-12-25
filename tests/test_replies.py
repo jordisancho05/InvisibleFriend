@@ -18,6 +18,7 @@ from invisible_friend.replies import (
     reference,
     reply_text,
 )
+from invisible_friend.templates.email_template import EmailTemplate
 
 UNSURE = [
     "No sé",
@@ -48,6 +49,8 @@ UNSURE = [
     "I really can't think of anything right now",
     # They say nothing alone, but they change what was asked for before.
     "No, eso no",
+    "Això no",
+    "Tant me fa",
     "Ya no",
     "Eso no, gracias",
     "Al final no",
@@ -143,6 +146,97 @@ def test_only_what_they_wrote_is_kept(original: str) -> None:
     assert clean_reply(f"Una bufanda roja\ny un libro\n\n{original}") == (
         "Una bufanda roja\ny un libro"
     )
+
+
+ADDRESS = "organiser.invisible@example.com"
+# What each program puts above the quote, wrapped where it wraps it.
+HEADS = {
+    "catalan": f"Missatge de l'adreça <{ADDRESS}> del dia dv., 11 de\ndes. 2026 a les 3:00:",
+    "catalan, with a name": f"Missatge de Santa 05 <{ADDRESS}> del dia dv., 11 de\n"
+    "des. 2026 a les 3:00:",
+    "catalan, with a long name": "Missatge de Associació de Veïns del Barri de Dalt de la Vila\n"
+    f"<{ADDRESS}> del dia dv., 11 de des. 2026 a\nles 3:00:",
+    "name cut": "Missatge de Maria del Carme Fernández de la Torre i Montserrat <\n"
+    f"{ADDRESS}> del dia dv., 11 de des. 2026 a les 3:00:",
+    "galician": f"O ven, 11 dec 2026 ás 3:00, Santa (<{ADDRESS}>) escribiu:",
+    "basque": f"Santa (<{ADDRESS}>) erabiltzaileak hau idatzi du (2026 abe. 11(a),\nor. (3:00)):",
+    "french": f"Le ven. 11 déc. 2026 à 03:00, Santa <{ADDRESS}> a écrit :",
+    "german": f"Am Fr., 11. Dez. 2026 um 03:00 Uhr schrieb Santa <{ADDRESS}>:",
+    "italian": f"Il giorno ven 11 dic 2026 alle ore 03:00 Santa <{ADDRESS}> ha\nscritto:",
+    "portuguese": f"Santa <{ADDRESS}> escreveu (sexta, 11/12/2026 à(s) 03:00):",
+    "russian": f"пт, 11 дек. 2026 г. в 03:00, Santa <{ADDRESS}>:",
+    "chinese": f"Santa <{ADDRESS}> 于2026年12月11日周五 03:00写道：",
+    "arabic": "\u202bفي الجمعة، 11 ديسمبر 2026 في 3:00 ص تمت كتابة ما يلي بواسطة\n"
+    f"\u202aSanta\u202c\u200f <\u202a{ADDRESS}\u202c\u200f>:\u202c",
+    "without the address": "11/12/26 03:00 tarihinde Santa yazdı:",
+}
+
+
+@pytest.mark.parametrize("gap", ["\n\n", "\n"], ids=["blank line", "together"])
+@pytest.mark.parametrize("head", HEADS.values(), ids=HEADS)
+def test_the_line_above_the_quote_is_known_in_any_language(head: str, gap: str) -> None:
+    """It comes in the language of whoever answers, and it made "no idea" look like an idea."""
+    quote = "\n\n> Hola Bob,\n>\n> Dentro de poco haremos el sorteo\n"
+
+    text = clean_reply(f"Ni idea, la verdad{gap}{head}{quote}")
+
+    assert text == "Ni idea, la verdad"
+    assert classify(text, "Bob") == "unsure"
+    assert clean_reply(f"{head}{quote}\nUna bufanda") == "Una bufanda", "answered below"
+
+
+@pytest.mark.parametrize("head", HEADS.values(), ids=HEADS)
+def test_the_line_above_our_own_email_is_known_without_marks_too(head: str) -> None:
+    """Some programs copy the original as it is: its greeting and that line go with it."""
+    original = EmailTemplate.render_wishes_body("Bob")
+
+    assert clean_reply(f"Una bufanda\n\n{head}\n\n{original}") == "Una bufanda"
+
+
+@pytest.mark.parametrize(
+    "theirs",
+    [
+        "Una bufanda",
+        "Una bufanda\nUn libro",
+        "Pregunta a mi hermana, ana@example.com\nUna bufanda",
+        "Una bufanda azul, unos guantes a juego, o si no una novela de misterio larga",
+    ],
+)
+@pytest.mark.parametrize("head", ["without the address", "german", "catalan"])
+def test_what_they_wrote_right_above_that_line_is_never_lost(theirs: str, head: str) -> None:
+    """Better a line too many than an idea lost."""
+    assert clean_reply(f"{theirs}\n{HEADS[head]}\n> Hola") == theirs
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Talla 42:",
+        "Una novela, por ejemplo la edición de 2026 de esta colección:",
+        "Entradas para el concierto de las 21:30:",
+    ],
+)
+def test_an_answer_that_ends_in_a_colon_is_not_that_line(text: str) -> None:
+    """Some people answer between the lines of the original."""
+    assert clean_reply(f"{text}\n> ¿Qué te gustaría?\nGracias") == f"{text}\nGracias"
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("De", "Data", "A", "Tema"),
+        ("Von", "Gesendet", "An", "Betreff"),
+        ("De ", "Envoyé ", "À ", "Objet "),
+        ("Da", "Inviato", "A", "Oggetto"),
+    ],
+    ids=["catalan", "german", "french", "italian"],
+)
+def test_a_block_of_headers_is_known_by_the_code_of_the_request(names: tuple[str, ...]) -> None:
+    """Outlook quotes under them, without marks and in the language of whoever answers."""
+    values = (f"Santa <{ADDRESS}>", "11 12 2026 3:00", "Bob", f"Ideas ({reference('BCDFGH', 2)})")
+    block = "\n".join(f"{name}: {value}" for name, value in zip(names, values, strict=True))
+
+    assert clean_reply(f"Una bufanda\n\n{block}\n\nHola Bob,") == "Una bufanda"
 
 
 def test_an_answer_below_the_quote_is_kept() -> None:

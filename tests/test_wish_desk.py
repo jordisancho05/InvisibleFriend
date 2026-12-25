@@ -262,6 +262,30 @@ def test_the_replies_are_matched_to_who_wrote_them(
     assert _answer(desk, ("Diana", "ok gracias")) == [], "it was already read"
 
 
+def test_the_replies_of_a_gmail_in_catalan_are_understood(
+    control: GuiController, desk: WishDesk
+) -> None:
+    """As in the first real try-out: the line above the quote counted as an idea."""
+    _ask(desk)
+    head = (
+        "\n\nMissatge de l'adreça <organiser.invisible@example.com> del dia dv., 11 de\n"
+        "des. 2026 a les 3:00:\n\n> Hola,\n>\n> Dentro de poco haremos el sorteo\n"
+    )
+
+    _answer(
+        desk,
+        ("Alice", f"Una bufanda azul{head}"),
+        ("Alice", f"No, eso no. Mejor una novela{head}"),
+        ("Bob", f"Ni idea, la verdad{head}"),
+    )
+
+    assert [row.state for row in desk.rows()] == ["ideas", "unsure", "none", "none"]
+    assert "Missatge" not in "".join(body for _, body in _send(control).values())
+    assert control.history_records()[0].wishes["Alice"] == Wish(
+        "ideas", ("Una bufanda azul", "No, eso no. Mejor una novela")
+    )
+
+
 def test_reading_needs_a_request(desk: WishDesk) -> None:
     """No connection is opened to look for answers to nothing."""
     with patch("imaplib.IMAP4_SSL") as mock_imap, pytest.raises(InputError) as excinfo:

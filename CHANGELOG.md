@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   belongs to, even from another address or from one that two people share.
 - **"I don't know" in many forms** is told apart from an idea, in Spanish, Catalan and English. All
   that a person writes is kept in order and passed on in their own words, so a later change of mind
-  reaches whoever gives to them, even a short "no, not that".
+  reaches whoever gives to them, even a short "no, not that". The line that mail programs add above
+  the quoted email ("On Friday, X wrote:") is left out in any language, so it never passes for an idea.
 - **Checking the ideas before the draw**: the section shows what each person asked for and lets the
   organiser correct it. It never shows who gives to whom, and the log only says how many answered.
 - **Ideas are not lost without a word**: if their file cannot be read (another program has it, or it is

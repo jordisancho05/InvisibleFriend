@@ -30,14 +30,24 @@ CODE_LENGTH = 6
 MAX_LENGTH = 4000
 
 # The line a mail program puts before the quoted original: "El vie, 12 dic 2026 a las
-# 10:00, Santa (<santa@example.com>) escribió:". It can be wrapped over a few lines.
+# 10:00, Santa (<santa@example.com>) escribió:". It can be wrapped over a few lines, and it
+# comes in the language of whoever answers. Right above the quote its shape gives it away in
+# any language: it says who and when, and ends in a colon.
+_WHO = re.compile(r"[^\s<>()@]{1,64}@[^\s<>()@]{1,255}")
+_YEAR = re.compile(r"(?<!\d)(?:20\d\d|\d{1,4}([./-])\d{1,2}\1\d{1,4})(?!\d)")
+_TIME = re.compile(r"(?<!\d)\d{1,2}[:.]\d\d(?!\d)")
+_STARTS_WITH_WHO = re.compile(rf"\s*[<(]*{_WHO.pattern}")
+_HEAD_LINES = 4
+_LINE_WIDTH = 70  # mail programs wrap a bit further; a line shorter than this ended there
+# Without marks in the quote there is only the wording to go by.
 _WROTE_START = re.compile(r"\s*(?:el|en|on|le|em|am|il|a|missatge de)\b.*\d", re.IGNORECASE)
 _WROTE_END = re.compile(
     r"\b(?:escribió|escribio|va escriure|ha escrit|del dia .*|wrote|a écrit|escreveu|schrieb"
     r"|ha scritto)\s*:\s*$",
     re.IGNORECASE,
 )
-# Outlook quotes without marks, under a rule or a block of headers.
+# Outlook quotes without marks, under a rule or a block of headers. In a language that is
+# not here, the block is known by the code in its subject.
 _ORIGINAL = re.compile(
     r"\s*(?:_{10,}|-{2,}\s*(?:mensaje original|mensaje reenviado|missatge original"
     r"|original message|forwarded message)\s*-{2,})\s*$",
@@ -48,6 +58,8 @@ _HEADER_OTHER = re.compile(
     r"\s*\*?(?:enviado(?: el)?|enviat|sent|fecha|date|para|per a|to|asunto|assumpte|subject)\s*:",
     re.IGNORECASE,
 )
+_HEADER_ANY = re.compile(r"\s*\*?[^\W\d_][^:：]{0,24}[:：]")
+_CODE = re.compile(rf"\b[{CODE_LETTERS}]{{{CODE_LENGTH}}}-\d{{1,6}}\b")
 _SIGNATURE = re.compile(
     r"\s*(?:enviado desde|enviat des d|sent from|obtener outlook|obtén outlook|get outlook)\b.*",
     re.IGNORECASE,
@@ -197,8 +209,11 @@ def _without_quotes(lines: list[str]) -> list[str]:
     while index < len(lines):
         line = lines[index]
         if _starts_original(lines, index):
+            del kept[_head_from(_without_greeting(kept)) :]
             break
         if line.lstrip().startswith(">"):
+            if index == 0 or not lines[index - 1].lstrip().startswith(">"):
+                del kept[_head_from(kept) :]
             index += 1
             continue
         if _WROTE_END.search(line):
@@ -213,6 +228,46 @@ def _without_quotes(lines: list[str]) -> list[str]:
         kept.append(line)
         index += 1
     return kept
+
+
+def _head_from(kept: list[str]) -> int:
+    """
+    Where the "On Friday, X wrote:" at the end of `kept` starts; its length without one.
+
+    To be called where a quote starts: only there is a line of that shape not somebody's own.
+    """
+    end = len(kept)
+    while end and not kept[end - 1].strip():
+        end -= 1
+    if not end or not _readable(kept[end - 1]).endswith((":", "：")):
+        return len(kept)
+    found = None
+    for start in range(end - 1, max(end - _HEAD_LINES, 0) - 1, -1):
+        head = _readable(" ".join(kept[start:end]))
+        above = kept[start - 1].strip() if start else ""
+        wrapped = above and len(above) + len(kept[start].split()[0]) >= _LINE_WIDTH
+        year, time = _YEAR.search(head), _TIME.search(head)
+        if _WHO.search(head) and (year or time):
+            # A long name leaves the address for the next line.
+            return start - 1 if wrapped and _STARTS_WITH_WHO.match(kept[start]) else start
+        if found is None and year and time:
+            found = start  # some programs leave the address out; if not, it is just above
+        if not above or (found is not None and not wrapped):
+            break
+    return len(kept) if found is None else found
+
+
+def _readable(line: str) -> str:
+    """A line without the invisible marks that right-to-left languages put around names."""
+    return "".join(char for char in line if unicodedata.category(char) != "Cf").strip()
+
+
+def _without_greeting(kept: list[str]) -> list[str]:
+    """The lines without the greeting of our own email, which goes right before its text."""
+    end = len(kept)
+    while end and not kept[end - 1].strip():
+        end -= 1
+    return kept[: end - 1] if end and _greetings().fullmatch(kept[end - 1].strip()) else kept
 
 
 def _wrote_from(before: list[str], line: str) -> int | None:
@@ -234,6 +289,10 @@ def _starts_original(lines: list[str], index: int) -> bool:
         nearby = lines[index + 1 : index + 6]
         if sum(1 for other in nearby if _HEADER_OTHER.match(other)) >= 2:
             return True
+    if _HEADER_ANY.match(line) and _WHO.search(line):
+        nearby = lines[index + 1 : index + 7]
+        if any(_HEADER_ANY.match(other) and _CODE.search(other) for other in nearby):
+            return True
     flat = " ".join(line.split()).casefold()
     return len(flat) >= _OPENING and any(
         opening.startswith(flat[:_OPENING]) for opening in _openings()
@@ -252,6 +311,17 @@ def _openings() -> tuple[str, ...]:
         " ".join(Catalog(code).text(key).split()).casefold()
         for code in available_languages()
         for key in ("wishes.email_intro", "wishes.reminder_intro")
+    )
+
+
+@cache
+def _greetings() -> re.Pattern[str]:
+    """How our emails greet anybody, in every language."""
+    return re.compile(
+        "|".join(
+            ".+".join(map(re.escape, Catalog(code).text("email.greeting", name="\n").split("\n")))
+            for code in available_languages()
+        )
     )
 
 
