@@ -114,7 +114,7 @@ def _send(control: GuiController) -> dict[str, tuple[str, str]]:
 
 
 def _step(control: GuiController) -> tuple[str, str]:
-    return next((s.state, s.key) for s in control.draw_steps() if s.id == "wishes")
+    return next((s.state, s.key) for s in control.checklist() if s.id == "wishes")
 
 
 def _refused(excinfo: pytest.ExceptionInfo[InputError]) -> str:
@@ -122,14 +122,16 @@ def _refused(excinfo: pytest.ExceptionInfo[InputError]) -> str:
 
 
 def test_the_step_is_optional_and_off_by_default(control: GuiController) -> None:
-    """Whoever does not want it sees the same steps and sends the same emails as always."""
+    """Whoever does not want it is held up by nothing and sends the same emails as always."""
     fresh = control.create_event("Reyes")
     assert not fresh.ask_wishes
-    assert "wishes" not in [step.id for step in control.draw_steps()]
+    assert _step(control) == ("todo", "wishes.step_off")
     control.switch_event(control.data.events[0].id)
-    assert [step.id for step in control.draw_steps()][-2:] == ["wishes", "send"]
+    assert _step(control) == ("todo", "wishes.step_todo")
 
     control.set_ask_wishes(False)
+    assert _step(control) == ("todo", "wishes.step_off")
+    assert control.ready_to_email()
     messages = _send(control)
 
     assert not Config(app_paths().settings_file, app_paths().env_file).event.ask_wishes
@@ -429,7 +431,8 @@ def test_every_text_gets_its_values(control: GuiController, desk: WishDesk, code
     text = Catalog(code).text
 
     def check() -> None:
-        wanted = [(step.key, step.values) for step in control.draw_steps()]
+        steps = [*control.checklist(), *control.trials(), *control.tab_states().values()]
+        wanted = [(step.key, step.values) for step in steps]
         wanted += [(row.mail, row.mail_values) for row in desk.rows()]
         for key, values in wanted:
             assert text(key, **values) != key

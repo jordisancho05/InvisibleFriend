@@ -147,12 +147,13 @@ def test_the_steps_name_an_oversized_group_and_keep_the_ideas(control: GuiContro
     """The two features share the list of steps: each one says its own."""
     control.set_active("Leo", False)
 
-    steps = {step.id: step for step in control.draw_steps()}
+    steps = {step.id: step for step in control.checklist()}
 
-    assert list(steps) == ["people", "sender", "test_draw", "test_email", "wishes", "send"]
+    assert list(steps) == ["people", "gift", "wishes", "sender"]
     assert (steps["people"].state, steps["people"].key) == ("missing", "groups.too_big")
     assert (steps["wishes"].state, steps["wishes"].key) == ("todo", "wishes.step_todo")
-    assert steps["send"].key == "gui.step_send_blocked"
+    assert control.tab_states()["draw"].key == "gui.tab_draw_people"
+    assert not control.ready_to_email()
 
 
 @pytest.mark.parametrize("single_event", [False, True])

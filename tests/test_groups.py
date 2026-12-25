@@ -450,7 +450,7 @@ def test_changing_the_groups_discards_the_test_draw(
 
 
 def test_a_group_that_is_too_big_is_named_before_drawing(controller: GuiController) -> None:
-    """In the test draw, in the steps, and with no email possible."""
+    """In the test draw, in the steps and their tabs, and with no email possible."""
     controller.save_sender("sender@gmail.com", "app-password")
     controller.add_group("Gil", ["P1", "P2", "P3"])
     assert controller.group_problem() is None
@@ -462,13 +462,15 @@ def test_a_group_that_is_too_big_is_named_before_drawing(controller: GuiControll
     problem = controller.group_problem()
     assert problem is not None
     assert (problem.key, problem.values) == ("groups.too_big", values)
-    step = controller.draw_steps()[0]
+    step = controller.checklist()[0]
     assert (step.id, step.state, step.key, step.values) == (
         "people",
         "missing",
         "groups.too_big",
         values,
     )
+    tab = controller.tab_states()["people"]
+    assert (tab.state, tab.key) == ("missing", "gui.tab_people_group")
     assert not controller.ready_to_email()
     assert _refused(controller.run_test_draw).key == "groups.too_big"
     with patch("smtplib.SMTP_SSL") as smtp:
@@ -489,14 +491,14 @@ def test_groups_that_are_impossible_together_are_said_to_be(controller: GuiContr
 
 def test_the_steps_count_the_groups(controller: GuiController) -> None:
     """Only when there are any: without them the text is the one it always was."""
-    assert controller.draw_steps()[0].key == "gui.step_people_done"
+    assert controller.checklist()[0].key == "gui.step_people_done"
 
     controller.add_group("Gil", ["P1", "P2"])
 
-    step = controller.draw_steps()[0]
+    step = controller.checklist()[0]
     assert (step.key, step.values["groups"]) == ("groups.step_people_done", 1)
     controller.update_person("P1", "P1", "p2@example.com")
-    assert controller.draw_steps()[0].key == "groups.step_people_shared"
+    assert controller.checklist()[0].key == "groups.step_people_shared"
 
 
 def test_the_guessable_warning_counts_the_options(controller: GuiController) -> None:
@@ -523,11 +525,11 @@ def test_the_guessable_warning_counts_the_options(controller: GuiController) -> 
 
 @pytest.fixture
 def app(root: tk.Tk, monkeypatch: pytest.MonkeyPatch, controller: GuiController) -> SantaApp:
-    """The Restrictions view on six people, with dialogs kept off screen."""
+    """The People step on six people, with dialogs kept off screen."""
     monkeypatch.setattr(ThemedDialog, "present", lambda self: None)
     controller.mark_tutorial_done()
     window = SantaApp(root, controller)
-    window.show("restrictions")
+    window.show("people")
     return window
 
 
@@ -539,9 +541,18 @@ def messages(app: SantaApp, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return shown
 
 
-def _rows(app: SantaApp) -> list[tuple[str, ...]]:
-    tree = app.restriction_tree
-    return [tuple(map(str, tree.item(row, "values"))) for row in tree.get_children()]
+def _texts(widget: tk.Misc) -> list[str]:
+    """Every text on screen inside a widget."""
+    found = [str(widget.cget("text"))] if isinstance(widget, tk.Label) else []
+    for child in widget.winfo_children():
+        found += _texts(child)
+    return found
+
+
+def _rules(app: SantaApp) -> list[str]:
+    """What the list of groups and pairs says, without its buttons."""
+    buttons = {app.t("gui.edit_person"), app.t("gui.remove_pair")}
+    return [text for text in _texts(app.people.area.inner) if text not in buttons]
 
 
 def _status(app: SantaApp) -> str:
@@ -551,7 +562,7 @@ def _status(app: SantaApp) -> str:
 
 def test_the_group_window_creates_a_group(app: SantaApp) -> None:
     """Name it, tick who is in it, Save."""
-    dialog = app.add_group()
+    dialog = app.people.add_group()
     assert dialog is not None
     dialog.name.set("Familia Gil")
     for index in (0, 2, 3, 3):  # the last one ticked and unticked
@@ -562,13 +573,14 @@ def test_the_group_window_creates_a_group(app: SantaApp) -> None:
 
     assert not dialog.winfo_exists()
     assert app.controller.data.event.groups == [Group("Familia Gil", ["P1", "P3"])]
-    assert _rows(app) == [("Familia Gil", "2:  P1, P3")]
+    assert _rules(app) == ["Familia Gil", "P1, P3"]
+    assert "Familia Gil" in _texts(app.people.list), "beside each of its people too"
     assert _status(app) == app.t("gui.saved")
 
 
 def test_the_group_window_explains_a_mistake_and_stays_open(app: SantaApp) -> None:
     """The reason is inside the window, which waits for a fix."""
-    dialog = app.add_group()
+    dialog = app.people.add_group()
     assert dialog is not None
     dialog.name.set("Familia Gil")
 
@@ -583,11 +595,10 @@ def test_a_group_is_edited_from_the_list(app: SantaApp) -> None:
     """The window opens with the group as it is."""
     app.controller.add_group("Gil", ["P1", "P2"])
     app.refresh()
-    app.restriction_tree.selection_set("0")
+    assert list(app.people.group_buttons) == ["Gil"]
 
-    dialog = app.edit_group()
+    dialog = app.people.edit_group("Gil")
 
-    assert dialog is not None
     assert (dialog.name.get(), dialog.members()) == ("Gil", ["P1", "P2"])
     dialog.name.set("Familia Gil")
     dialog.toggle(4)
@@ -595,23 +606,20 @@ def test_a_group_is_edited_from_the_list(app: SantaApp) -> None:
     assert app.controller.data.event.groups == [Group("Familia Gil", ["P1", "P2", "P5"])]
 
 
-def test_groups_and_pairs_share_the_list_without_mixing(app: SantaApp, messages: list[str]) -> None:
-    """The row removed is the selected one: a group after asking, a pair at once."""
+def test_groups_and_pairs_share_the_list_without_mixing(app: SantaApp) -> None:
+    """Each has its own button: a pair goes at once, a group after asking."""
     app.controller.add_restriction("P1", "P2")
     app.controller.add_restriction("P3", "P4")
     app.controller.add_group("Gil", ["P5", "P6"])
     app.refresh()
-    assert [row[0] for row in _rows(app)] == ["Gil", app.t("gui.col_pair"), app.t("gui.col_pair")]
+    pairs = [app.t("gui.pair", first=a, second=b) for a, b in (("P1", "P2"), ("P3", "P4"))]
+    assert _rules(app) == ["Gil", "P5, P6", *pairs]
 
-    app.restriction_tree.selection_set("1")
-    assert app.edit_group() is None, "a pair is not a group"
-    assert messages == [app.t("groups.select_first")]
-    assert app.remove_restriction() is None
+    app.people.pair_buttons["P1", "P2"].invoke()
     assert app.controller.data.restrictions == [["P3", "P4"]]
+    assert list(app.people.pair_buttons) == [("P3", "P4")]
 
-    app.restriction_tree.selection_set("0")
-    question = app.remove_restriction()
-    assert question is not None
+    question = app.people.remove_group("Gil")
     assert len(app.controller.data.event.groups) == 1, "not before the answer"
     question.confirm()
 
@@ -620,9 +628,9 @@ def test_groups_and_pairs_share_the_list_without_mixing(app: SantaApp, messages:
 
 
 def test_a_group_that_is_too_big_is_said_on_saving_it(app: SantaApp, messages: list[str]) -> None:
-    """In the Restrictions view, and again instead of asking to send."""
+    """Beside the groups for as long as it lasts, and again instead of asking to send."""
     app.controller.save_sender("sender@gmail.com", "app-password")
-    dialog = app.add_group()
+    dialog = app.people.add_group()
     assert dialog is not None
     dialog.name.set("Gil")
     for index in range(4):
@@ -631,12 +639,17 @@ def test_a_group_that_is_too_big_is_said_on_saving_it(app: SantaApp, messages: l
     dialog.submit()
 
     reason = app.t("groups.too_big", name="Gil", members=4, players=6, most=3)
-    assert _status(app) == reason
+    assert app.people.problem.cget("text") == reason
+    assert app.people.problem.winfo_manager() == "pack"
+    assert app.header.tabs["people"].state_text == app.t("gui.tab_people_group")
+    app.show("gift")
     app.show("people")
-    app.show("restrictions")
-    assert _status(app) == reason, "still there on coming back"
-    assert app.ask_send() is None
+    assert app.people.problem.cget("text") == reason, "still there on coming back"
+    assert app.draw.ask_send() is None
     assert messages == [reason]
+
+    app.people.remove_group("Gil").confirm()
+    assert app.people.problem.winfo_manager() == "", "gone with the group"
 
 
 def test_a_group_needs_people_first(root: tk.Tk, app: SantaApp, messages: list[str]) -> None:
@@ -644,5 +657,5 @@ def test_a_group_needs_people_first(root: tk.Tk, app: SantaApp, messages: list[s
     app.controller.create_event("Reyes")
     app.refresh()
 
-    assert app.add_group() is None
+    assert app.people.add_group() is None
     assert messages == [app.t("errors.not_enough_people")]

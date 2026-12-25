@@ -862,7 +862,13 @@ def _send_tests(controller: GuiController, refused: str = "") -> None:
 
 
 def _steps(controller: GuiController) -> dict[str, tuple[str, str]]:
-    return {step.id: (step.state, step.key) for step in controller.draw_steps()}
+    """Everything the Draw step shows: what goes out, the tests, and the draw itself."""
+    steps = [*controller.checklist(), *controller.trials(), controller.tab_states()["draw"]]
+    return {step.id: (step.state, step.key) for step in steps}
+
+
+def _tabs(controller: GuiController) -> dict[str, tuple[str, str]]:
+    return {tab: (step.state, step.key) for tab, step in controller.tab_states().items()}
 
 
 def test_the_outcome_of_a_test_email_is_remembered(family: GuiController) -> None:
@@ -918,18 +924,22 @@ def test_a_damaged_window_state_is_as_good_as_none(family: GuiController) -> Non
 
 
 def test_the_steps_say_what_is_missing(controller: GuiController) -> None:
-    """An empty event with no sender: two steps in red, and sending waits for them."""
+    """An empty event with no sender: two things in red, and the draw waits for them."""
     assert _steps(controller) == {
         "people": ("missing", "errors.not_enough_people"),
+        "gift": ("done", "gui.gift_min"),
+        "wishes": ("todo", "wishes.step_off"),
         "sender": ("missing", "gui.sender_missing"),
         "test_draw": ("todo", "gui.step_test_draw_todo"),
         "test_email": ("todo", "gui.step_test_email_todo"),
-        "send": ("todo", "gui.step_send_blocked"),
+        "draw": ("todo", "gui.tab_draw_people"),
     }
+    assert not controller.ready_to_email()
 
 
 def test_the_steps_follow_the_work(family: GuiController) -> None:
     """People, sender, tests and the real delivery tick themselves off."""
+    assert _steps(family)["draw"] == ("missing", "gui.tab_draw_account")
     family.save_sender("sender@gmail.com", "app-password")
     family.run_test_draw()
     with patch("smtplib.SMTP_SSL"):
@@ -938,10 +948,12 @@ def test_the_steps_follow_the_work(family: GuiController) -> None:
     _send_tests(family, refused="bob@example.com")
     assert _steps(family) == {
         "people": ("done", "gui.step_people_done"),
+        "gift": ("done", "gui.gift_min"),
+        "wishes": ("todo", "wishes.step_off"),
         "sender": ("done", "gui.step_sender_done"),
         "test_draw": ("done", "gui.step_test_draw_done"),
         "test_email": ("missing", "gui.step_test_email_failed"),
-        "send": ("todo", "gui.step_send_todo"),
+        "draw": ("todo", "gui.tab_draw_ready"),
     }
 
     _send_tests(family)
@@ -949,24 +961,111 @@ def test_the_steps_follow_the_work(family: GuiController) -> None:
         family.send()
 
     assert _steps(family)["test_email"] == ("done", "gui.step_test_email_done")
-    assert _steps(family)["send"] == ("done", "gui.step_send_done")
+    assert _steps(family)["draw"] == ("done", "gui.tab_draw_sent")
 
 
 def test_the_last_step_points_at_whoever_did_not_get_it(sent_draw: GuiController) -> None:
     """Bob's email bounced: the draw is out, but not finished."""
-    step = sent_draw.draw_steps()[-1]
+    assert _tabs(sent_draw)["draw"] == ("missing", "gui.tab_draw_failed")
+    record = sent_draw.current_draw()
+    assert record is not None
+    assert record.undelivered() == ["Bob"]
 
-    assert (step.state, step.key) == ("missing", "gui.step_send_partial")
-    assert (step.values["pending"], step.values["count"]) == (1, len(PEOPLE))
+    with patch("smtplib.SMTP_SSL"):
+        sent_draw.resend(record, ["Bob"])
+
+    assert _tabs(sent_draw)["draw"] == ("done", "gui.tab_draw_sent")
 
 
-def test_every_step_reads_well_in_both_languages(sent_draw: GuiController) -> None:
-    """Each text gets every value it asks for."""
-    for step in sent_draw.draw_steps():
+def _reads_well(controller: GuiController) -> None:
+    """Each text gets every value it asks for, in both languages."""
+    steps = [*controller.checklist(), *controller.trials(), *controller.tab_states().values()]
+    for step in steps:
         for code in ("es", "en"):
             text = Catalog(code).text(step.key, **step.values)
             assert text != step.key
             assert "{" not in text
+
+
+def test_every_step_reads_well_in_both_languages(
+    controller: GuiController, sent_draw: GuiController
+) -> None:
+    """At each point of the way, from an empty event to a draw already sent."""
+    _reads_well(sent_draw)
+
+    controller.create_event("Reyes")
+    _reads_well(controller)
+    for name, email in PEOPLE:
+        controller.add_person(name, email)
+    controller.set_gift(6, 1, 20, 20)
+    controller.run_test_draw()
+    controller.set_ask_wishes(True)
+    _reads_well(controller)
+    controller.add_group("Everybody", [name for name, _ in PEOPLE])
+    _reads_well(controller)
+
+
+def test_the_tabs_say_how_each_step_stands(controller: GuiController) -> None:
+    """The line under each of the window's three steps."""
+    assert _tabs(controller) == {
+        "people": ("missing", "gui.tab_people_few"),
+        "gift": ("done", "gui.gift_min"),
+        "draw": ("todo", "gui.tab_draw_people"),
+    }
+
+    for name, email in PEOPLE:
+        controller.add_person(name, email)
+    controller.set_active("Diana", False)
+
+    people = controller.tab_states()["people"]
+    assert (people.state, people.key) == ("done", "gui.people_count")
+    assert people.values == {"active": 3, "count": 4}
+    assert _tabs(controller)["draw"] == ("missing", "gui.tab_draw_account")
+
+    controller.add_group("Gil", ["Alice", "Bob"])
+    assert _tabs(controller)["people"] == ("missing", "gui.tab_people_group")
+    assert _tabs(controller)["draw"] == ("todo", "gui.tab_draw_people")
+
+    controller.set_active("Diana", True)
+    controller.save_sender("sender@gmail.com", "app-password")
+    assert _tabs(controller)["draw"] == ("todo", "gui.tab_draw_ready")
+    assert controller.ready_to_email()
+
+
+@pytest.mark.parametrize(
+    ("maximum", "key", "words"),
+    [
+        (None, "gui.gift_min", ("20",)),
+        (20, "gui.gift_fixed", ("20",)),
+        (35, "gui.gift_range", ("20", "35")),
+    ],
+)
+def test_the_gift_tab_says_the_date_and_the_budget(
+    controller: GuiController, maximum: int | None, key: str, words: tuple[str, ...]
+) -> None:
+    """As the emails will say them, in the language of the event."""
+    controller.set_gift(6, 1, 20, maximum)
+
+    step = controller.tab_states()["gift"]
+
+    assert step.key == key
+    text = Catalog("es").text(step.key, **step.values)
+    assert "6 de enero" in text
+    assert all(word in text for word in words)
+
+
+def test_each_person_carries_what_keeps_them_apart(family: GuiController) -> None:
+    """Their groups first and then the other half of each of their pairs."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Alice")
+    family.add_group("Gil", ["Alice", "Diana"])
+
+    assert family.kept_apart() == {
+        "Alice": ["Gil", "Bob", "Charlie"],
+        "Bob": ["Alice"],
+        "Charlie": ["Alice"],
+        "Diana": ["Gil"],
+    }
 
 
 def test_last_years_draw_does_not_count_as_this_years(family: GuiController) -> None:
@@ -1004,7 +1103,7 @@ def test_a_shared_address_is_pointed_out_without_blocking(family: GuiController)
 
     assert family.shares_address_with("Alice") == ["Bob"]
     assert family.shares_address_with("Charlie") == []
-    step = family.draw_steps()[0]
+    step = family.checklist()[0]
     assert (step.state, step.key) == ("done", "gui.step_people_shared")
     for code in ("es", "en"):
         assert "Alice, Bob" in Catalog(code).text(step.key, **step.values)

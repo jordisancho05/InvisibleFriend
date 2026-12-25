@@ -45,14 +45,21 @@ Pinvisiblefriend/
 │       │   └── email_template.py # EmailTemplate: assignment and test emails from the catalogues
 │       ├── gui/
 │       │   ├── controller.py # GuiController: all the window's logic, no Tk
-│       │   ├── wish_desk.py  # WishDesk: the logic of the Ideas view, no Tk
-│       │   ├── wish_view.py  # The Ideas view and one person's dialog
-│       │   ├── app.py        # SantaApp: header, sidebar, views, worker threads; main()
-│       │   ├── dialogs.py    # Person / restriction / event / recipients / confirm / message / text
+│       │   ├── wish_desk.py  # WishDesk: the logic of the ideas, no Tk
+│       │   ├── app.py        # SantaApp: the three steps, footer, worker threads; main()
+│       │   ├── header.py     # ChristmasHeader: snow, lights, the open event, the tabs
+│       │   ├── people_view.py # Step 1: people, pairs, groups, the earlier-draws switch
+│       │   ├── gift_view.py  # Step 2: date and budget, beside the ideas
+│       │   ├── wish_view.py  # The ideas panel and one person's dialog
+│       │   ├── draw_view.py  # Step 3: checklist, tests, send, deliveries, earlier draws
+│       │   ├── dialogs.py    # Person / pair / event / recipients / confirm / message / text
+│       │   ├── events_dialog.py    # The list of events: open, create, rename, delete
+│       │   ├── settings_dialog.py  # Gmail account, language, folders, the tour again
 │       │   ├── groups_dialog.py  # Create or edit a group (a family...)
 │       │   ├── paste_dialog.py # The box to paste a list of participants
 │       │   ├── tour.py       # Guided tour (Continue / Skip)
-│       │   ├── widgets.py    # FlatButton, NavItem, table, ChristmasHeader, window icon
+│       │   ├── lists.py      # RowList (rows with their own buttons), ScrollArea
+│       │   ├── widgets.py    # FlatButton, card, split, paragraph, table, window icon
 │       │   ├── theme.py      # Palette (WCAG-checked), fonts, ttk styles
 │       │   └── __main__.py   # python -m invisible_friend.gui
 │       └── utils/
@@ -70,6 +77,7 @@ Pinvisiblefriend/
 │   ├── test_gui_controller.py  # The window's logic, no display needed
 │   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
 │   ├── test_people_list.py / test_paste_dialog.py  # Pasting a list: reading it; adding it, window
+│   ├── test_gui_lists.py     # Rows, boxes to tick, tags and scrolling (needs a display too)
 │   ├── test_gui_theme.py     # Every text/background pair clears WCAG AA (4.5:1)
 │   ├── test_launch.py        # scripts/launch.py, installing nothing and opening no window
 │   └── test_version.py

@@ -30,8 +30,8 @@ history, kept for a year (longer if the next draw must avoid it). Packaged app u
   always processed, logged and listed in the **participants' order** (or alphabetically), never in
   draw order — in cycle order each giver's receiver is just the next name, so an ordered list of
   recipients is the whole draw. `--hide-draw` keeps the draw off the console (so it excludes
-  `--debug`); the window shows a result only behind a warning and a second click. The Ideas view
-  says who asked for what, never who gives to them.
+  `--debug`); the window shows a result only behind a warning and a second click. The ideas
+  say who asked for what, never who gives to them.
 - **Language split**: code is **English** — identifiers, docstrings, comments, log messages, CLI
   output, build scripts. **Every text a person reads in the window or in an email lives in
   `src/invisible_friend/locales/<code>.json`** (`es`, the default, and `en`), read through `i18n`.
@@ -170,13 +170,20 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   create or copy, rename, delete with their history), a pasted list (`add_people()`, one save), who
   takes part, groups and `group_problem()`, the switch for avoiding
   earlier draws and its note, test draw, send, test
-  emails, history recipients, resend, `draw_steps()`, `current_draw()`; `window.json` keeps the tutorial
+  emails, history recipients, resend, `current_draw()`, and how each step stands: `tab_states()` (the
+  line under each tab), `checklist()` (what the draw goes out with), `trials()` (the optional tests),
+  `ready_to_email()`, `kept_apart()`; `window.json` keeps the tutorial
   state and how the test emails went, by address; **no Tk**, fully tested), `wish_desk.py` (`WishDesk`:
-  ask, remind, read, correct, locked once the draw is sent; no Tk either) with `wish_view.py` (its
-  view and dialog), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
-  `dialogs.py` (modal callback-driven windows), `groups_dialog.py` (the one for a group),
-  `paste_dialog.py` (the box to paste a list: wrong lines stay with their reason), `tour.py` (guided tour), `widgets.py`
-  (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
+  ask, remind, read, correct, locked once the draw is sent; no Tk either), `app.py` (`SantaApp`:
+  three steps, a footer with the messages and the next step, worker threads reporting through a queue)
+  with `header.py` (`ChristmasHeader`: present, snow, lights, the open event and the tabs) and one
+  module per step: `people_view.py` (people, pairs, groups), `gift_view.py` (date and budget, saved as
+  they are typed) with `wish_view.py` (the ideas), and `draw_view.py` (checklist and send, or how each
+  email went; the tests; the earlier draws). Separate windows, modal and callback-driven:
+  `dialogs.py`, `events_dialog.py`, `settings_dialog.py` (account, language, folders),
+  `groups_dialog.py`, `paste_dialog.py` (wrong lines stay with their reason). Pieces: `lists.py`
+  (`RowList`, whose rows carry their own buttons, `ScrollArea`), `widgets.py` (`FlatButton`: Labels,
+  because `tk.Button` ignores colours on macOS), `tour.py` (guided tour),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
 - Root: `run.bat|sh|command` (find Python 3.11+, no logic of their own) → `scripts/launch.py`
   (standard library only: creates `.venv`, installs the app, opens the window; never remakes an
@@ -186,7 +193,7 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 ## Conventions
 - Read configuration from `Config` (or the window's `GuiController`), never scattered `os.getenv`
   or a second `yaml.safe_load`. New code logs via `get_logger(__name__)`, not `print`.
-- The window's logic goes in `GuiController` and is tested there; `app.py` only maps clicks to
+- The window's logic goes in `GuiController` and is tested there; the views only map clicks to
   controller calls. Network work runs on a worker thread, one job at a time; only the Tk thread
   touches widgets, and no view is rebuilt while a job runs.
 - Sizes in pixels are given at 100 % and multiplied by `ui_scale()` (`label(wrap=)` and `table()`

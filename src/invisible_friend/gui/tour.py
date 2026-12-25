@@ -1,7 +1,7 @@
-"""The guided tour: walks through the window section by section.
+"""The guided tour: walks through the window step by step.
 
-A floating card in the bottom-right corner explains each section while the
-window opens it behind the card. "Continue" goes to the next step and "Skip
+A floating card in the bottom-right corner explains each step while the window
+opens it behind the card. "Continue" goes to the next step and "Skip
 tutorial" ends it; either way the controller remembers that the tour was seen,
 so it only opens by itself on the first start (Settings can replay it).
 """
@@ -17,18 +17,14 @@ from invisible_friend.gui.widgets import FlatButton, label
 if TYPE_CHECKING:
     from invisible_friend.gui.app import SantaApp
 
-# (section to open, catalogue key prefix); None keeps the section on screen.
+# (step to open, catalogue key prefix); None keeps the one on screen.
 STEPS: tuple[tuple[str | None, str], ...] = (
     (None, "welcome"),
-    ("events", "events"),
     ("people", "people"),
-    ("restrictions", "restrictions"),
     ("gift", "gift"),
-    ("wishes", "wishes"),
-    ("sender", "sender"),
     ("draw", "draw"),
-    ("history", "history"),
-    ("settings", "settings"),
+    (None, "events"),
+    (None, "settings"),
     ("people", "done"),
 )
 
@@ -52,7 +48,7 @@ class GuidedTour:
         self.refresh()
 
     def refresh(self) -> None:
-        """Open the step's section and draw its card (again, e.g. in a new language)."""
+        """Open what the step explains and draw its card (again, e.g. in a new language)."""
         view, key = STEPS[self.index]
         if view is not None:
             self.app.show(view)
@@ -87,7 +83,8 @@ class GuidedTour:
             FlatButton(row, t("tour.skip"), self.finish, fonts, "secondary", "surface").pack(
                 side="right", padx=(0, SPACING["sm"])
             )
-        card.place(relx=1.0, rely=1.0, x=-SPACING["xl"], y=-SPACING["xl"], anchor="se")
+        above = -self.app.footer.winfo_reqheight() - SPACING["sm"]
+        card.place(relx=1.0, rely=1.0, x=-SPACING["xl"], y=above, anchor="se")
         card.lift()
         self.card = card
 

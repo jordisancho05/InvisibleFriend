@@ -207,20 +207,19 @@ def content(box: tk.Text) -> list[str]:
 
 def test_a_right_list_goes_in_and_the_window_closes(app: SantaApp) -> None:
     """The list behind shows them, and says how many were added."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     paste(dialog, "Ana ana@example.com\nLuis Juan; luis@example.com")
 
     assert not dialog.winfo_exists()
-    shown = [app.people_tree.item(row, "values")[0] for row in app.people_tree.get_children()]
-    assert shown == ["Alice", "Bob", "Charlie", "Ana", "Luis Juan"]
+    assert list(app.people.rows) == ["Alice", "Bob", "Charlie", "Ana", "Luis Juan"]
     assert app.status is not None
     assert app.status.cget("text") == app.t("paste.added", count=2)
 
 
 def test_wrong_lines_stay_in_the_box_with_their_reason(app: SantaApp) -> None:
     """The right one is already in; correcting the others and trying again finishes."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     paste(dialog, "Luis luis@example\nAna ana@example.com\nMarta")
 
@@ -244,7 +243,7 @@ def test_wrong_lines_stay_in_the_box_with_their_reason(app: SantaApp) -> None:
 
 def test_the_text_stays_when_nothing_could_be_saved(app: SantaApp) -> None:
     """The reason is shown and the box keeps the list for another try."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
     paste(dialog, "Marta")
 
     with patch.object(controller_module, "save_settings", side_effect=ConfigError("disk full")):
@@ -258,7 +257,7 @@ def test_the_text_stays_when_nothing_could_be_saved(app: SantaApp) -> None:
 
 def test_an_empty_box_says_so(app: SantaApp) -> None:
     """The window waits for a list."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     paste(dialog, "\n")
 
@@ -268,7 +267,7 @@ def test_an_empty_box_says_so(app: SantaApp) -> None:
 
 def test_a_shared_address_is_allowed_with_the_usual_warning(app: SantaApp) -> None:
     """One mailbox for two is right for a family and a leak after a slip: it is said."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     paste(dialog, "Ana alice@example.com\nLuis luis@example.com")
 
@@ -280,7 +279,7 @@ def test_a_shared_address_is_allowed_with_the_usual_warning(app: SantaApp) -> No
 def test_people_who_already_shared_an_address_are_not_mentioned(app: SantaApp) -> None:
     """The warning is about the list just pasted."""
     app.controller.add_person("Diana", "alice@example.com")
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     paste(dialog, "Ana ana@example.com")
 
@@ -290,7 +289,7 @@ def test_people_who_already_shared_an_address_are_not_mentioned(app: SantaApp) -
 
 def test_enter_adds_a_line_instead_of_submitting(app: SantaApp) -> None:
     """Unlike the windows with one-line fields."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
 
     assert not dialog.bind("<Return>")
     assert not dialog.text.bind("<Return>")
@@ -298,7 +297,7 @@ def test_enter_adds_a_line_instead_of_submitting(app: SantaApp) -> None:
 
 def test_what_was_added_does_not_come_back_with_undo(app: SantaApp) -> None:
     """Ctrl+Z after a try is about the correction, not about the whole list."""
-    dialog = app.paste_people()
+    dialog = app.people.paste_people()
     paste(dialog, "Ana ana@example.com\nMarta")
 
     with contextlib.suppress(tk.TclError):  # "nothing to undo"
@@ -309,8 +308,8 @@ def test_what_was_added_does_not_come_back_with_undo(app: SantaApp) -> None:
 
 def test_the_warning_keeps_its_place_under_a_long_list(app: SantaApp) -> None:
     """In a low window the list gives up its height, not the message below it."""
-    assert app.status is not None
-    siblings = app.status.master.pack_slaves()
+    siblings = app.frame.pack_slaves()
 
-    assert app.status.pack_info()["side"] == "bottom"
-    assert siblings.index(app.status) < siblings.index(app.people_tree.master)
+    assert str(app.status).startswith(str(app.footer))
+    assert app.footer.pack_info()["side"] == "bottom"
+    assert siblings.index(app.footer) < siblings.index(app.content)

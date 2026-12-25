@@ -119,9 +119,7 @@ class EmailTemplate:
     @staticmethod
     def exchange_date(gift: GiftDetails, language: str = DEFAULT_LANGUAGE) -> str:
         """The exchange date as the email writes it, with the month's name."""
-        catalog = Catalog(language)
-        month = catalog.text(f"months.{gift.exchange_month}")
-        return catalog.text("email.date", day=gift.exchange_day, month=month)
+        return Catalog(language).date(gift.exchange_day, gift.exchange_month)
 
     @staticmethod
     def budget(gift: GiftDetails, language: str = DEFAULT_LANGUAGE) -> str:

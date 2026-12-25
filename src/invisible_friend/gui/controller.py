@@ -35,7 +35,7 @@ from invisible_friend.history import (
     previous_draws,
     prune_all,
 )
-from invisible_friend.i18n import available_languages
+from invisible_friend.i18n import Catalog, available_languages
 from invisible_friend.models import (
     ConfigData,
     EventData,
@@ -113,9 +113,9 @@ class AddressCheck:
 
 @dataclass(frozen=True)
 class Step:
-    """One step of the Draw view: where it stands, and the catalogue text that says so."""
+    """One step on the way to the draw: where it stands, and the catalogue text that says so."""
 
-    id: str  # "people", "sender", "test_draw", "test_email", "wishes" or "send"
+    id: str  # "people", "gift", "wishes", "sender", "draw", "test_draw" or "test_email"
     state: str  # "done", "todo" (nothing wrong, just not done) or "missing" (needs fixing)
     key: str
     values: dict[str, object] = field(default_factory=dict)
@@ -123,7 +123,7 @@ class Step:
 
 @dataclass(frozen=True)
 class EventSummary:
-    """One event as the Events view lists it."""
+    """One event as the list of events shows it."""
 
     id: str
     name: str
@@ -710,26 +710,84 @@ class GuiController:
             and self.has_credentials()
         )
 
-    def draw_steps(self) -> list[Step]:
-        """What to do before sending, in order, and how each step stands."""
-        steps = [
-            self._people_step(),
-            Step(
-                "sender",
-                "done",
-                "gui.step_sender_done",
-                {"sender": mask_email(self.sender() or "")},
-            )
-            if self.has_credentials()
-            else Step("sender", "missing", "gui.sender_missing"),
-            Step("test_draw", "done", _TEST_DRAW_TEXTS[self.test_overlap])
-            if self.test_draw
-            else Step("test_draw", "todo", "gui.step_test_draw_todo"),
-        ]
-        steps.append(self._test_email_step())
+    def tab_states(self) -> dict[str, Step]:
+        """How each of the window's three steps stands, in a few words: "people", "gift", "draw"."""
+        event = self.data.event
+        people = self._people_step()
+        if people.state == "done":
+            values: dict[str, object] = {
+                "active": len(event.players),
+                "count": len(event.participants),
+            }
+            people = Step("people", "done", "gui.people_count", values)
+        elif self.group_problem() is not None:
+            people = Step("people", "missing", "gui.tab_people_group")
+        else:
+            people = Step("people", "missing", "gui.tab_people_few")
+        return {"people": people, "gift": self._gift_step(), "draw": self._draw_state(people)}
+
+    def _gift_step(self) -> Step:
+        """The date and the budget: there always are some."""
+        gift = self.data.gift
+        kind = "range"
+        if gift.max_budget is None:
+            kind = "min"
+        elif gift.max_budget == gift.min_budget:
+            kind = "fixed"
+        values: dict[str, object] = {
+            "date": EmailTemplate.exchange_date(gift, self.data.language),
+            "min": gift.min_budget,
+            "max": gift.max_budget,
+        }
+        return Step("gift", "done", f"gui.gift_{kind}", values)
+
+    def _draw_state(self, people: Step) -> Step:
+        """The draw itself: sent, ready or what it is waiting for."""
+        sent = self.current_draw()
+        if sent is not None:
+            if sent.undelivered():
+                return Step("draw", "missing", "gui.tab_draw_failed")
+            when = Catalog(self.data.language).date(sent.created.day, sent.created.month)
+            return Step("draw", "done", "gui.tab_draw_sent", {"date": when})
+        if people.state != "done":
+            return Step("draw", "todo", "gui.tab_draw_people")
+        if not self.has_credentials():
+            return Step("draw", "missing", "gui.tab_draw_account")
+        return Step("draw", "todo", "gui.tab_draw_ready")
+
+    def checklist(self) -> list[Step]:
+        """What a real draw goes out with, to look over before sending it."""
         if self.data.event.ask_wishes:
-            steps.append(self._wishes_step())
-        return [*steps, self._send_step()]
+            wishes = self._wishes_step()
+        else:
+            wishes = Step("wishes", "todo", "wishes.step_off")
+        return [self._people_step(), self._gift_step(), wishes, self._sender_step()]
+
+    def kept_apart(self) -> dict[str, list[str]]:
+        """For each participant, the groups they are in and whoever they are paired with."""
+        event = self.data.event
+        found: dict[str, list[str]] = {person.name: [] for person in event.participants}
+        for group in event.groups:
+            for name in group.members:
+                found[name].append(group.name)
+        for first, second in event.restrictions:
+            found[first].append(second)
+            found[second].append(first)
+        return found
+
+    def _sender_step(self) -> Step:
+        if not self.has_credentials():
+            return Step("sender", "missing", "gui.sender_missing")
+        address = mask_email(self.sender() or "")
+        return Step("sender", "done", "gui.step_sender_done", {"sender": address})
+
+    def trials(self) -> list[Step]:
+        """The optional tests before a draw, which send none: of the draw and of the email."""
+        if self.test_draw:
+            draw = Step("test_draw", "done", _TEST_DRAW_TEXTS[self.test_overlap])
+        else:
+            draw = Step("test_draw", "todo", "gui.step_test_draw_todo")
+        return [draw, self._test_email_step()]
 
     def _people_step(self) -> Step:
         event = self.data.event
@@ -797,24 +855,6 @@ class GuiController:
         if counts["none"]:
             return Step("wishes", "todo", "wishes.summary", {**counts})
         return Step("wishes", "done", "wishes.step_done", {**counts})
-
-    def _send_step(self) -> Step:
-        sent = self.current_draw()
-        if sent is not None:
-            pending = len(sent.undelivered())
-            when: dict[str, object] = {
-                "day": sent.created.day,
-                "month": sent.created.month,
-                "count": len(sent.assignments),
-            }
-            if pending:
-                return Step(
-                    "send", "missing", "gui.step_send_partial", {**when, "pending": pending}
-                )
-            return Step("send", "done", "gui.step_send_done", when)
-        if not self.ready_to_email():
-            return Step("send", "todo", "gui.step_send_blocked")
-        return Step("send", "todo", "gui.step_send_todo", {"count": len(self.data.event.players)})
 
     # -- test emails, resends ------------------------------------------------
 

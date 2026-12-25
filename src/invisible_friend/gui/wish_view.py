@@ -1,7 +1,7 @@
-"""The Ideas view: who was asked what they would like, and what they answered.
+"""The ideas panel: who was asked what they would like, and what they answered.
 
 Only widgets: the work is `WishDesk`'s. It borrows the main window's pieces (the
-heading, the progress bar, the background jobs) instead of repeating them.
+progress bar, the background jobs) instead of repeating them.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from typing import TYPE_CHECKING
 from invisible_friend.exceptions import WishesDamagedError, WishesUnreadableError
 from invisible_friend.gui.controller import BatchResult, mask_email
 from invisible_friend.gui.dialogs import ConfirmDialog, RecipientsDialog, ThemedDialog
+from invisible_friend.gui.lists import Column, RowList
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts
-from invisible_friend.gui.widgets import card, empty_hint, label, table
+from invisible_friend.gui.widgets import FlatButton, label, paragraph
 from invisible_friend.gui.wish_desk import WishDesk, WishRow
 from invisible_friend.i18n import Catalog
 from invisible_friend.wishes import Answers
@@ -82,7 +83,7 @@ class WishDialog(ThemedDialog):
             ).pack(fill="x", pady=(SPACING["xs"], 0))
             specs: list[tuple[str, Callable[[], object], str]] = [
                 (self.t("gui.cancel"), self.close, "secondary"),
-                (self.t("gui.save"), self.save, "primary"),
+                (self.t("gui.save"), self.save, "success"),
             ]
             if answers.correction is not None:
                 specs.insert(1, (self.t("wishes.restore"), self.restore, "secondary"))
@@ -128,106 +129,141 @@ class WishDialog(ThemedDialog):
             self.on_restore()
 
 
+# How each state is coloured: who still has to answer stays in the background.
+STATE_COLOURS = {"ideas": "green_text", "unsure": "gold", "none": "text_muted", "empty": "gold"}
+
+
 class WishView:
-    """The Ideas view, and the reading of replies right before the draw is sent."""
+    """The ideas beside the gift's details, and the reading of replies right before the draw."""
 
     def __init__(self, app: SantaApp) -> None:
         self.app = app
         self.desk = WishDesk(app.controller)
         self.rows: list[WishRow] = []
+        self.parent: tk.Frame | None = None
         self.switch: tk.BooleanVar | None = None
-        self.tree: ttk.Treeview | None = None
+        self.buttons: dict[str, FlatButton] = {}  # "ask", "remind" and "read", those on screen
+        self.see: dict[str, FlatButton] = {}  # the button of each person
 
-    # -- the view ------------------------------------------------------------
+    # -- the panel -----------------------------------------------------------
+
+    def refresh(self) -> None:
+        """Draw the panel again where it was."""
+        if self.parent is not None and self.parent.winfo_exists():
+            for child in self.parent.winfo_children():
+                child.destroy()
+            self.build(self.parent)
 
     def build(self, parent: tk.Frame) -> None:
         """The switch, which is all there is while it is off; then the people."""
         app = self.app
-        app.heading(parent, "wishes.title", "wishes.help")
+        self.parent = parent
+        self.rows, self.buttons, self.see = [], {}, {}
         event = app.controller.data.event
         locked = self.desk.locked()
 
-        option = card(parent)
-        option.configure(pady=SPACING["sm"])
-        option.pack(fill="x", pady=(0, SPACING["md"]))
-        self.switch = tk.BooleanVar(option, value=event.ask_wishes)
-        ttk.Checkbutton(
-            option, text=app.t("wishes.switch"), variable=self.switch, command=self.toggle,
-            style="Santa.TCheckbutton",
-        ).pack(fill="x")  # fmt: skip
-        note = "locked" if locked and event.ask_wishes else f"switch_{_on(event.ask_wishes)}"
-        label(
-            option, app.t(f"wishes.{note}"), app.fonts, "small", "text_muted", "surface", wrap=600
-        ).pack(fill="x")
+        label(parent, app.t("wishes.title"), app.fonts, "title", "gold").pack(fill="x")
+        self.switch = tk.BooleanVar(parent, value=event.ask_wishes)
+        switch = ttk.Checkbutton(
+            parent, text=app.t("wishes.switch"), variable=self.switch, command=self.toggle,
+            style="Santa.Bg.TCheckbutton",
+        )  # fmt: skip
+        switch.pack(anchor="w", pady=SPACING["xs"])
+        if locked:
+            switch.state(["disabled"])  # type: ignore[no-untyped-call]
+        if not event.ask_wishes:
+            self._note(parent, "locked_off" if locked else "switch_off")
+            return
 
-        self.tree = None
-        self.rows = []
-        asked, notes = False, ""
-        problem: WishesUnreadableError | None = None
-        if event.ask_wishes:
-            try:
-                self.rows = self.desk.rows()
-                asked, notes = self.desk.current() is not None, self._notes()
-            except WishesUnreadableError as e:
-                problem = e
-                if isinstance(e, WishesDamagedError):
-                    self.rows = self.desk.rows_of(None)  # asking again is the way out
-            self._toolbar(parent, locked, asked, problem is None)
-        # Above the table: in a small window it is the table that gives way.
-        app.progress = ttk.Progressbar(
-            parent, style="Santa.Horizontal.TProgressbar", mode="determinate", length=420
+        asked, notes, problem = False, "", ""
+        try:
+            self.rows = self.desk.rows()
+            asked, notes = self.desk.current() is not None, self._notes()
+        except WishesUnreadableError as e:
+            problem = app.explain(e)
+            if isinstance(e, WishesDamagedError):
+                self.rows = self.desk.rows_of(None)  # asking again is the way out
+        note = "locked" if locked else "switch_asked" if asked else "switch_on"
+        self._note(parent, note)
+        if not locked:
+            self._toolbar(parent, asked)
+        if problem:
+            paragraph(parent, problem, app.fonts, "body", "red_text").pack(fill="x")
+        else:
+            self._people(parent, notes if asked else "")
+
+    def _note(self, parent: tk.Frame, key: str) -> None:
+        """What there is to know at this point, under the switch."""
+        paragraph(parent, self.app.t(f"wishes.{key}"), self.app.fonts, "body", "text_muted").pack(
+            fill="x", pady=(0, SPACING["md"])
         )
-        app.status = label(parent, "", app.fonts, "body", "green_text", wrap=640)
-        app.status.pack(fill="x")
-        if problem is not None:
-            label(parent, app.explain(problem), app.fonts, "body", "red_text", wrap=640).pack(
-                fill="x", pady=(0, SPACING["sm"])
-            )
-        elif event.ask_wishes:
-            self._people(parent, notes)
 
-    def _toolbar(self, parent: tk.Frame, locked: bool, asked: bool, readable: bool) -> None:
+    def _toolbar(self, parent: tk.Frame, asked: bool) -> None:
+        """What can be done now, with the next thing to do in green."""
         app = self.app
-        bar = app.toolbar(parent)
-        for key, command, kind, ready in (
-            ("ask", self.pick_ask, "secondary" if asked else "primary", True),
-            ("remind", self.pick_reminder, "secondary", asked),
-            ("read", self.read, "gold" if asked else "secondary", asked),
-        ):
-            button = app.button(bar, app.t(f"wishes.{key}"), command, kind)
+        bar = tk.Frame(parent, bg=PALETTE["bg"])
+        bar.pack(fill="x", pady=(0, SPACING["md"]))
+        if asked:
+            specs = [
+                ("read", "wishes.read", self.read, "success"),
+                ("remind", "wishes.remind", self.pick_reminder, "secondary"),
+                ("ask", "wishes.ask_again", self.pick_ask, "secondary"),
+            ]
+        else:
+            specs = [("ask", "wishes.ask", self.pick_ask, "success")]
+        for name, key, command, kind in specs:
+            button = app.button(bar, app.t(key), command, kind)
             button.pack(side="left", padx=(0, SPACING["sm"]))
-            if ready and self.rows and not locked:
+            self.buttons[name] = button
+            if self.rows:
                 app.action_buttons.append(button)
             else:
                 button.set_enabled(False)
-        see = app.button(bar, app.t("wishes.see"), self.open_person)
-        see.pack(side="left")
-        see.set_enabled(bool(self.rows) and readable)
 
     def _people(self, parent: tk.Frame, notes: str) -> None:
         app = self.app
-        label(parent, notes, app.fonts, "small", "text_muted", wrap=640).pack(
-            fill="x", pady=(0, SPACING["sm"])
-        )
-        self.tree = table(
+        if notes:
+            # Before the list: in a small window it is the list that gives way.
+            paragraph(parent, notes, app.fonts, "small", "text_muted").pack(
+                side="bottom", fill="x", pady=(SPACING["sm"], 0)
+            )
+        people = RowList(
             parent,
+            app.fonts,
             [
-                ("name", app.t("gui.col_name"), 110),
-                ("state", app.t("wishes.col_state"), 215),
-                ("ideas", app.t("wishes.col_ideas"), 215),
-                ("mail", app.t("wishes.col_mail"), 145),
+                Column(app.t("gui.col_name"), 4),
+                Column(app.t("wishes.col_state"), 4),
+                Column(app.t("wishes.col_ideas"), 8),
+                Column(app.t("wishes.col_mail"), 4),
+                Column(),
             ],
-            height=6,
         )
-        for index, row in enumerate(self.rows):
-            self.tree.insert(
-                "", "end", iid=str(index),
-                values=(row.name, self._state_text(row), row.excerpt, self._mail_text(row)),
-                tags=("odd" if index % 2 else "even",),
+        people.pack(fill="both", expand=True)
+        for found in self.rows:
+            row = people.add_row()
+            for column, (text, role, colour) in enumerate(
+                (
+                    (found.name, "section", "text"),
+                    (self._state_text(found), "body", STATE_COLOURS[found.state]),
+                    (found.excerpt, "body", "text"),
+                    (self._mail_text(found), "small", "text_muted"),
+                )
+            ):
+                paragraph(row.cell(column), text, app.fonts, role, colour, row.surface).pack(
+                    fill="x"
+                )
+            button = FlatButton(
+                row.cell(4), app.t("wishes.see"), self._opener(found.name), app.fonts,
+                surface=row.surface, size="small",
             )  # fmt: skip
-        self.tree.bind("<Double-1>", self._double_click)
+            button.pack()
+            self.see[found.name] = button
+            app.action_buttons.append(button)
         if not self.rows:
-            empty_hint(self.tree, app.t("wishes.empty"), app.fonts)
+            people.hint(app.t("wishes.empty"))
+
+    def _opener(self, name: str) -> Callable[[], object]:
+        return lambda: self.open_person(name)
 
     def _notes(self) -> str:
         """The counts, and when the replies were last read."""
@@ -254,24 +290,16 @@ class WishView:
             if self.app.busy:
                 self.switch.set(not ask)  # nothing changes while emails are going out
                 return
-            self.app.attempt(lambda: self.app.controller.set_ask_wishes(ask))
+            if not self.app.attempt(lambda: self.app.controller.set_ask_wishes(ask)):
+                self.switch.set(not ask)
 
     # -- one person ----------------------------------------------------------
 
-    def _double_click(self, event: tk.Event[ttk.Treeview]) -> None:
-        if self.tree is not None and self.tree.identify_row(event.y):
-            self.open_person()
-
-    def open_person(self) -> WishDialog | None:
+    def open_person(self, name: str) -> WishDialog | None:
         """Read somebody's answers whole, and put them right if something is wrong."""
         app = self.app
         if app.busy:
             return None
-        index = app.selected_index(self.tree) if self.tree is not None else None
-        if index is None:
-            app.message(app.t("gui.select_person_first"))
-            return None
-        name = self.rows[index].name
         locked = self.desk.locked()
         try:
             answers = self.desk.answers(name)
@@ -382,9 +410,5 @@ class WishView:
             if isinstance(payload, Exception):
                 reason = app.explain(payload)
                 note += "\n\n" + app.t("wishes.send_not_read", reason=reason)
-            return app.confirm_send(note)
+            return app.draw.confirm_send(note)
         return None
-
-
-def _on(value: bool) -> str:
-    return "on" if value else "off"

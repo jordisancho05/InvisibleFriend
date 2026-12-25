@@ -62,7 +62,7 @@ class PasteDialog(ThemedDialog):
         self._row = self.buttons(
             # "Close" and not "Cancel": whoever was already added stays added.
             (self.t("gui.close"), self.close, "secondary"),
-            (self.t("paste.add"), self.submit, "primary"),
+            (self.t("paste.add"), self.submit, "success"),
         )
         self.present()
         self.text.focus_set()

@@ -22,8 +22,8 @@ draw must avoid it). Packaged app under
   never goes to the log.
 - **Nothing may reveal who gives to whom**: the draw is DEBUG-only (`--debug`); INFO names a
   message's recipient, never their receiver; givers are logged and listed in the participants'
-  order, never in draw order. `--hide-draw` keeps it off the console (excludes `--debug`). The Ideas
-  view says who asked for what, never who gives to them.
+  order, never in draw order. `--hide-draw` keeps it off the console (excludes `--debug`). The ideas
+  say who asked for what, never who gives to them.
 - **Language split**: code is **English**. Every text the window or an email shows lives in
   `locales/<code>.json` (`es` default, `en`), read through `i18n`; both keep the same keys.
 - **Tests never touch the outside world**: no SMTP socket, no real `.env` / settings / app folders
@@ -93,8 +93,11 @@ ruff check . ; mypy src           # lint + types
 - `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
   a second draw for the same exchange needs `--again`) + CLI. Builds the draw's rules from
   `forbidden_pairs()` and refuses an oversized group by name.
-- `gui/` — `controller.py` and `wish_desk.py` (all logic, no Tk), `app.py`, `wish_view.py`, `dialogs.py`,
-  `groups_dialog.py`, `paste_dialog.py`, `tour.py`, `widgets.py`, `theme.py`.
+- `gui/` — `controller.py` and `wish_desk.py` (all logic, no Tk; `tab_states()`, `checklist()` and
+  `trials()` say how each step stands), `app.py` (three steps, footer, worker threads), `header.py`
+  (snow, open event, tabs), the steps `people_view.py`, `gift_view.py` + `wish_view.py` and
+  `draw_view.py`, the separate windows `dialogs.py`, `events_dialog.py`, `settings_dialog.py`,
+  `groups_dialog.py`, `paste_dialog.py`, and `lists.py`, `tour.py`, `widgets.py`, `theme.py`.
 
 ## Conventions
 - Read config from `Config` / `GuiController`, not scattered `os.getenv`. New code logs via

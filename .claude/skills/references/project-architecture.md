@@ -153,25 +153,36 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   every player, or only the named ones; an empty list is refused, never "everyone"), the history `recipients()` (sorted,
   current address first) and `resend()` (same assignment, the draw's gift, ideas and language, current
   address), and keeps `window.json` (tutorial seen; `address_checks()`: how the last test email to each
-  address went, for 90 days). `draw_steps()` says how each step of the Draw view stands,
-  `current_draw()` finds the draw already sent for the coming exchange, `shares_address_with()` who
+  address went, for 90 days). `tab_states()` is the line under each of the three tabs, `checklist()`
+  what the draw goes out with (people, gift, ideas, account), `trials()` how the two optional tests
+  went, `ready_to_email()` whether nothing needed is missing, `kept_apart()` whom each person must not
+  draw and why. `current_draw()` finds the draw already sent for the coming exchange, `shares_address_with()` who
   else gets their email at somebody's address, and `days_left()` counts to it.
   Any edit that changes who can draw whom clears the test draw (`_draw_changed()`). Errors the user can fix are `InputError(key)`.
   No Tk anywhere.
-- `gui/wish_desk.py` — `WishDesk(controller)`, the logic of the Ideas view without Tk: `rows()`,
+- `gui/wish_desk.py` — `WishDesk(controller)`, the logic of the ideas without Tk: `rows()`,
   `summary()`, `ask(names, reminder)` (also resends), `read()`, `correct()` / `restore()`; once the draw
-  is sent `locked()` refuses them all. `gui/wish_view.py` has the view and one person's dialog. Before a
+  is sent `locked()` refuses them all. `gui/wish_view.py` has their panel, in the Gift step, and one person's dialog. Before a
   real send the window reads the replies once more, and goes on with those it has if it cannot.
-- `gui/app.py` — `SantaApp`: header, sidebar with the open-event chooser, one view at a time
-  (`events`, `people`, `restrictions`, `gift`, `wishes`, `sender`, `draw`, `history`, `settings`; the
-  event's views show its name next to the title); network work on a daemon thread that reports through a
-  queue polled with `after()`. `main()` (the `invisible-friend-gui` script, `gui.py`,
+- `gui/app.py` — `SantaApp`: the header, one of the three steps at a time (`people`, `gift`, `draw`) and
+  the footer (messages, progress and the way to the next step); network work on a daemon thread that
+  reports through a queue polled with `after()`. `main()` (the `invisible-friend-gui` script, `gui.py`,
   `python -m invisible_friend.gui`) enables DPI awareness on Windows, logs to file only, adopts legacy
   files and opens the window.
-- `gui/dialogs.py` (modal, callback-driven `Toplevel`s), `gui/groups_dialog.py` (`GroupDialog`), `gui/tour.py` (guided tour, Continue /
-  Skip), `gui/widgets.py` (`FlatButton`, `NavItem`, `table()`, `empty_hint()`, the animated
-  `ChristmasHeader`, the window icon),
-  `gui/theme.py` (`PALETTE`, `TEXT_PAIRS` checked at WCAG AA, `Fonts`, ttk "clam" styles).
+- `gui/header.py` — `ChristmasHeader`: the present, the snow and the lights, drawn behind the open
+  event's button, Settings and the three tabs.
+- The steps, each a class with `build(parent)` that the app calls on every `show()` / `refresh()`:
+  `gui/people_view.py` (people, pairs, groups and the earlier-draws switch), `gui/gift_view.py` (date
+  and budget; `flush()` saves what was typed last) and `gui/draw_view.py` (before sending: checklist,
+  tests and the send; afterwards: each delivery and resends; always: the earlier draws,
+  `RecordDialog`).
+- Separate windows, modal, callback-driven `Toplevel`s: `gui/dialogs.py`, `gui/events_dialog.py`
+  (`EventsDialog`), `gui/settings_dialog.py` (`SettingsDialog`: account, language, folders),
+  `gui/groups_dialog.py` (`GroupDialog`), `gui/paste_dialog.py`. One may open over another.
+- `gui/lists.py` (`RowList`: rows of ordinary widgets, so each carries its own buttons; `ScrollArea`:
+  a bar only when needed), `gui/tour.py` (guided tour, Continue / Skip), `gui/widgets.py`
+  (`FlatButton`, `card()`, `split()`, `paragraph()`, `table()`, `empty_hint()`, the window icon),
+  `gui/theme.py` (`PALETTE`, `TEXT_PAIRS` checked at WCAG AA, `Fonts`, ttk "clam" styles, the ticked box).
 - Root: `run.bat|sh|command` find Python 3.11+ and call `scripts/launch.py`, which prepares `.venv`
   and opens the window; `main.py` and `gui.py` launchers; `build-local.ps1|bat|sh` and
   `.github/workflows/release.yml` build the PyInstaller executable (`--add-data` for the locales,
@@ -179,13 +190,13 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 
 ## Layering
 `paths` → `utils` → `i18n` → `models` + `validators` → `config` → `services` + `templates` +
-`history` → `__main__` → `gui/controller` → `gui/app` (+ dialogs, tour, widgets, theme). Dependencies
+`history` → `__main__` → `gui/controller` → `gui/app` (+ the steps, dialogs, lists, tour, widgets, theme). Dependencies
 point **downward only**; nothing below `gui/` imports Tk.
 
 ## Privacy model
 - Personal data (names, emails, credentials, draws) lives in the app folders, outside the repo.
 - The ideas are people's own words: they live in the data folder, never in the settings or the log, and
-  the Ideas view never says who gives to whom.
+  the window never says beside them who gives to whom.
 - The draw is DEBUG-only in the log; INFO names recipients, never receivers, and never in draw
   order. The window reveals a draw only behind a warning and a second click; history lists people
   alphabetically with their delivery status, never their receiver.
