@@ -235,6 +235,22 @@
     "resent_partial": "Resent: {sent}. Failed: {names}.",
     "show_tutorial": "Show the tutorial"
   },
+  "paste": {
+    "button": "Paste list",
+    "title": "Paste a list of participants",
+    "help": "Paste everybody here, one person per line: first the name, then the email address. Between the two there may be spaces, a comma, a semicolon, a colon or a tab.",
+    "example": "For example:\nAna ana@example.com\nLuis Juan, luis@example.com",
+    "add": "Add",
+    "empty": "Paste or write at least one person.",
+    "added": "People added: {count}.",
+    "left": "To correct: {count}.",
+    "line": "Line {line}: {reason}",
+    "no_name": "the name before “{email}” is missing.",
+    "no_address": "the email address of “{name}” is missing.",
+    "bad_address": "“{email}” is not a valid email address.",
+    "name_taken": "there is already someone called “{name}” in this event.",
+    "name_repeated": "“{name}” is in the list more than once."
+  },
   "errors": {
     "name_required": "Enter a name.",
     "name_taken": "There is already someone called {name}.",

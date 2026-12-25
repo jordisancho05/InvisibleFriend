@@ -40,6 +40,7 @@ from invisible_friend.gui.dialogs import (
     TextDialog,
     ThemedDialog,
 )
+from invisible_friend.gui.paste_dialog import PasteDialog
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts, apply_ttk_styles, ui_scale
 from invisible_friend.gui.tour import GuidedTour
 from invisible_friend.gui.widgets import (
@@ -56,6 +57,7 @@ from invisible_friend.gui.widgets import gift_icon as make_gift_icon
 from invisible_friend.history import DrawRecord
 from invisible_friend.i18n import Catalog, available_languages
 from invisible_friend.paths import app_paths, migrate_legacy_files
+from invisible_friend.people_list import PeopleList
 from invisible_friend.services.secret_santa import Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.logger import configure_logging, get_logger
@@ -212,8 +214,11 @@ class SantaApp:
 
     # -- shared pieces -------------------------------------------------------
 
-    def heading(self, parent: tk.Misc, title_key: str, help_key: str) -> None:
-        """The view's title and help; a view of the open event also names the event."""
+    def heading(self, parent: tk.Misc, title_key: str, help_key: str) -> tk.Frame:
+        """The view's title and help; a view of the open event also names the event.
+
+        Returns the row of the title, for whatever else goes in it.
+        """
         row = tk.Frame(parent, bg=PALETTE["bg"])
         row.pack(fill="x")
         label(row, self.t(title_key), self.fonts, "title", "gold").pack(side="left")
@@ -227,6 +232,7 @@ class SantaApp:
         label(parent, self.t(help_key), self.fonts, "body", "text_muted", wrap=WRAP).pack(
             fill="x", pady=(SPACING["xs"], SPACING["md"])
         )
+        return row
 
     def toolbar(self, parent: tk.Misc) -> tk.Frame:
         bar = tk.Frame(parent, bg=PALETTE["bg"])
@@ -408,21 +414,27 @@ class SantaApp:
     # -- participants --------------------------------------------------------
 
     def view_people(self, parent: tk.Frame) -> None:
-        self.heading(parent, "gui.people_title", "gui.people_help")
+        title = self.heading(parent, "gui.people_title", "gui.people_help")
         people = self.controller.data.participants
         bar = self.toolbar(parent)
         self.button(bar, f"+  {self.t('gui.add_person')}", self.add_person, "primary").pack(
             side="left"
         )
         for text, command in (
+            (f"≡  {self.t('paste.button')}", self.paste_people),
             (f"✎  {self.t('gui.edit_person')}", self.edit_person),
             (f"☑  {self.t('gui.toggle_active')}", self.toggle_person),
             (f"✖  {self.t('gui.remove')}", self.remove_person),
         ):
             self.button(bar, text, command).pack(side="left", padx=(SPACING["sm"], 0))
-        self.people_count = label(bar, "", self.fonts, "section", "gold")
-        self.people_count.pack(side="right")
+        # Beside the title: the toolbar has no room left for it at the minimum size.
+        self.people_count = label(title, "", self.fonts, "section", "gold")
+        self.people_count.pack(side="left", padx=(SPACING["md"], 0))
         self._count_people()
+        # Packed before the list, from the bottom up: in a low window the list gives
+        # up its height, never the message below it.
+        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
+        self.status.pack(side="bottom", fill="x", pady=(SPACING["sm"], 0))
         self.people_tree = table(
             parent,
             [
@@ -443,8 +455,6 @@ class SantaApp:
         self.people_tree.bind("<ButtonRelease-1>", self._people_click)
         self.people_tree.bind("<space>", lambda _event: self.toggle_person())
         self.people_tree.bind("<Delete>", lambda _event: self.remove_person())
-        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
-        self.status.pack(fill="x", pady=(SPACING["sm"], 0))
 
     def _person_row(self, index: int) -> tuple[str, str, str, str]:
         person = self.controller.data.participants[index]
@@ -516,6 +526,29 @@ class SantaApp:
             self.say_person_saved(person.name)
 
         return PersonDialog(self.root, self.fonts, self.catalog, submit)
+
+    def paste_people(self) -> PasteDialog:
+        """Add many at once; the window stays open while something needs correcting."""
+        added: list[str] = []  # by every try made in the same window
+
+        def submit(text: str) -> PeopleList:
+            pasted = self.controller.add_people(text)
+            if pasted.people:
+                added.extend(person.name for person in pasted.people)
+                self.refresh()
+                self._say_people_added(added)
+            return pasted
+
+        return PasteDialog(self.root, self.fonts, self.catalog, submit)
+
+    def _say_people_added(self, names: list[str]) -> None:
+        """Confirm how many, and point out the addresses that several people have."""
+        texts = [self.t("paste.added", count=len(names))]
+        for group in self.controller.data.event.shared_addresses():
+            if not set(group).isdisjoint(names):
+                name, *others = group
+                texts.append(self.t("gui.saved_shared", name=name, others=", ".join(others)))
+        self.say("\n".join(texts), ok=len(texts) == 1)
 
     def edit_person(self) -> PersonDialog | None:
         index = self.selected_index(self.people_tree)

@@ -68,14 +68,16 @@ ruff check . ; mypy src           # lint + types
   `send_test_emails()` (progress, `on_delivery`, `on_session`), `check_login()`; opening the
   session raises `ServerUnreachableError` / `LoginRejectedError`.
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
+- `people_list.py` — `read_people()`: the people in a pasted text, and what is wrong with the rest;
+  it never guesses a pairing and never logs the text.
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
   delivery, resend updates, `current(gift)`, `previous()` / `previous_draws()` (what a new draw
   avoids), pruned after a year unless the next draw needs them.
 - `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes).
 - `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
   a second draw for the same exchange needs `--again`) + CLI.
-- `gui/` — `controller.py` (all logic, no Tk), `app.py`, `dialogs.py`, `tour.py`, `widgets.py`,
-  `theme.py`.
+- `gui/` — `controller.py` (all logic, no Tk), `app.py`, `dialogs.py`, `paste_dialog.py`, `tour.py`,
+  `widgets.py`, `theme.py`.
 
 ## Conventions
 - Read config from `Config` / `GuiController`, not scattered `os.getenv`. New code logs via

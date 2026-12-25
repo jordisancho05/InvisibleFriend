@@ -30,6 +30,7 @@ Pinvisiblefriend/
 │       ├── exceptions.py     # InvisibleFriendError and its subclasses
 │       ├── validators.py     # PairValidator (symmetric frozenset restrictions)
 │       ├── i18n.py           # Catalog: window + email texts, fallback to English
+│       ├── people_list.py    # read_people(): people in a pasted text + what is wrong with the rest
 │       ├── history.py        # DrawHistory: dated records per event, per-person delivery, yearly prune
 │       ├── locales/
 │       │   ├── es.json       # Spanish texts (default)
@@ -43,6 +44,7 @@ Pinvisiblefriend/
 │       │   ├── controller.py # GuiController: all the window's logic, no Tk
 │       │   ├── app.py        # SantaApp: header, sidebar, views, worker threads; main()
 │       │   ├── dialogs.py    # Person / restriction / event / recipients / confirm / message / text
+│       │   ├── paste_dialog.py # The box to paste a list of participants
 │       │   ├── tour.py       # Guided tour (Continue / Skip)
 │       │   ├── widgets.py    # FlatButton, NavItem, table, ChristmasHeader, window icon
 │       │   ├── theme.py      # Palette (WCAG-checked), fonts, ttk styles
@@ -58,6 +60,7 @@ Pinvisiblefriend/
 │   ├── test_main.py          # Pins that the default run never sends email
 │   ├── test_gui_controller.py  # The window's logic, no display needed
 │   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
+│   ├── test_people_list.py / test_paste_dialog.py  # Pasting a list: reading it; adding it, window
 │   ├── test_gui_theme.py     # Every text/background pair clears WCAG AA (4.5:1)
 │   ├── test_launch.py        # scripts/launch.py, installing nothing and opening no window
 │   └── test_version.py

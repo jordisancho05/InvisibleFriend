@@ -112,6 +112,10 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `test_subject()` / `render_test_body()`. All copy comes from the catalogues.
 - `i18n.py` — `Catalog(lang).text(key, **values)` over `locales/*.json`; falls back to English, then
   to the key. `available_languages()`, `locales_folder()` (handles PyInstaller's `_MEIPASS`).
+- `people_list.py` — `read_people(text, taken)` → `PeopleList(people, wrong)`: the people in a pasted
+  text (address = from the `@` left to the first separator, name = all before it; a line break or
+  ` / ` always separates people) and a `WrongLine` (text, catalogue key, values) for each mistake.
+  It never guesses a pairing, and what is pasted is never logged.
 - `history.py` — `DrawHistory(event folder)`: one JSON per real send named
   `YYYY-MM-DD_HH-MM-SS.json`, with per-person `Delivery` (address, delivered, when) and the
   `GiftDetails`/language used; `archive()` before the first email, `update_deliveries()` after
@@ -133,11 +137,12 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `parse_args()` / `main()` (`--send`, `--again`, `--debug` | `--hide-draw`, `--config`, `--event`,
   `--output`, `--version`), which adopts legacy files and prunes every history first.
 - `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave, events (open,
-  create or copy, rename, delete with their history), who takes part, the switch for avoiding
-  earlier draws and its note, test draw, send, test
+  create or copy, rename, delete with their history), a pasted list (`add_people()`, one save), who
+  takes part, the switch for avoiding earlier draws and its note, test draw, send, test
   emails, history recipients, resend, `draw_steps()`, `current_draw()`; `window.json` keeps the tutorial
   state and how the test emails went, by address; **no Tk**, fully tested), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
-  `dialogs.py` (modal callback-driven windows), `tour.py` (guided tour), `widgets.py`
+  `dialogs.py` (modal callback-driven windows), `paste_dialog.py` (the box to paste a list: wrong
+  lines stay with their reason), `tour.py` (guided tour), `widgets.py`
   (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
 - Root: `run.bat|sh|command` (find Python 3.11+, no logic of their own) → `scripts/launch.py`

@@ -235,6 +235,22 @@
     "resent_partial": "Reenviados: {sent}. Fallaron: {names}.",
     "show_tutorial": "Ver tutorial"
   },
+  "paste": {
+    "button": "Pegar lista",
+    "title": "Pegar una lista de participantes",
+    "help": "Pega aquí a todas las personas, una por línea: primero el nombre y después el correo. Entre los dos puede haber espacios, una coma, un punto y coma, dos puntos o un tabulador.",
+    "example": "Por ejemplo:\nAna ana@example.com\nLuis Juan, luis@example.com",
+    "add": "Añadir",
+    "empty": "Pega o escribe al menos una persona.",
+    "added": "Personas añadidas: {count}.",
+    "left": "Por corregir: {count}.",
+    "line": "Línea {line}: {reason}",
+    "no_name": "falta el nombre delante de «{email}».",
+    "no_address": "falta el correo de «{name}».",
+    "bad_address": "el correo «{email}» no es válido.",
+    "name_taken": "ya hay alguien llamado «{name}» en este evento.",
+    "name_repeated": "«{name}» está más de una vez en la lista."
+  },
   "errors": {
     "name_required": "Escribe un nombre.",
     "name_taken": "Ya hay alguien llamado {name}.",
