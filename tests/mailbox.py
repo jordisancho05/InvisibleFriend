@@ -4,6 +4,9 @@ It keeps every command it is given, so a test can also check what was never aske
 nothing is marked as read, moved or deleted.
 """
 
+# Before Python 3.14 the annotations below would take `list` for the method of that name.
+from __future__ import annotations
+
 import imaplib
 from dataclasses import dataclass, field
 from datetime import datetime
