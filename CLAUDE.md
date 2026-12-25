@@ -6,7 +6,7 @@ is kept in sync with this file.
 ## What this is
 Secret Santa (Amigo Invisible) organiser in **Python**, with a Tkinter window and a CLI that share
 one settings file. It keeps one or more **events** (Christmas, Epiphany...), each with its own
-participants (who may sit a draw out), forbidden pairs, gift details and history; generates the
+participants (who may sit a draw out), forbidden pairs and groups, gift details and history; generates the
 assignment as a single cycle that avoids the pairs of the event's last draws, emails each
 participant their assigned person over Gmail SMTP (with that person's gift ideas, if the event asks
 for them by email and reads the replies over IMAP), and archives every real send in the event's
@@ -79,19 +79,21 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   overwriting. Resolving creates nothing.
 - `config.py` — `Config(config_path, env_path, event)`: loads the app folder's `.env` (env vars
   win), parses the YAML into `ConfigData` — an `events` list, or the legacy top-level
-  participants / restrictions / gift read as one event — and opens `event` (name or id) or
+  participants / restrictions / groups / gift read as one event — and opens `event` (name or id) or
   `app.active_event`. Exposes `event` / `events` / `participants` / `players` / `restrictions` /
   `gift` (the open event's), `max_attempts` / `smtp_*` / `language` / `data`, and
   `email_sender` / `email_password` from env. Anything missing or malformed → `ConfigError`. `save_settings()` writes the YAML back (atomic, header,
-  pairs inline); `write_credentials()` writes the `.env` (atomic, owner-only, keeps other keys,
+  pairs and group members inline, `groups` only when there are any); `write_credentials()` writes the `.env` (atomic, owner-only, keeps other keys,
   updates `os.environ`).
 - `models.py` — `Person` (name + well-formed email + `active`; hashed and compared **by name
   only**), `Assignment`, `GiftDetails` (frozen: exchange day/month, `min_budget`, optional
   `max_budget`; rejects an impossible date and a maximum below the minimum), `EventData` (id,
-  name, participants, restrictions, gift, `avoid_past_draws` (on by default), `continues` (id of the
+  name, participants, restrictions, `groups`, gift, `avoid_past_draws` (on by default), `continues` (id of the
   event it was copied from), `ask_wishes` (off by default); `players` = the active ones, `shared_addresses()` = players
-  with one same email), `Wish` (what somebody would like: `ideas` / `unsure` / `none` + their words),
-  `ConfigData` (`earlier_events()` follows `continues`; events +
+  with one same email, `forbidden_pairs()` = restrictions + every pair inside a group,
+  `fewest_options()` = how many the most restricted player may draw, `oversized_group()` = the one
+  with more than half of the players), `Group` (name + member names), `Wish` (what somebody would
+  like: `ideas` / `unsure` / `none` + their words), `ConfigData` (`earlier_events()` follows `continues`; events +
   `active_event` + the shared language / SMTP / `max_attempts`; `participants` / `restrictions` /
   `gift` delegate to the open event), `slugify()` / `unique_id()`, `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError` (with
@@ -104,8 +106,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `person[i] → person[(i+1) % n]`, up to `max_attempts` shuffles and then a systematic
   search (bounded by `SEARCH_LIMIT`); the mapping is returned **in the participants' order**.
   `previous` draws are avoided both ways; if no draw can, it allows a swap (receiver gives to
-  giver), then a repeat, never a broken restriction. `draws_to_avoid(players)` = how many to look
-  back (about half of each one's options), `overlap()` → `Overlap` says what had to give way.
+  giver), then a repeat, never a broken restriction. `draws_to_avoid(options)` = how many to look
+  back (about half of `fewest_options()`; `GUESSABLE_OPTIONS` or fewer = the draw can be guessed), `overlap()` → `Overlap` says what had to give way.
   `ImpossibleDrawError` only when it is proven that no draw exists; `AssignmentError` with <2
   participants or when the search gives up.
 - `services/email_service.py` — `EmailService(..., gift, language)`: one SMTP session per batch
@@ -145,7 +147,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   attached once; the log defaults to the app log folder; the window passes `console=False`.
   `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text)` (owner-only, and it
   insists while another program holds the file).
-- `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)`: draws the event's players
+- `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)`: the only place that builds the draw's rules
+  (`PairValidator(event.forbidden_pairs())`); refuses an oversized group by name; draws the event's players
   avoiding `previous_draws()` (`overlap` = what gave way, logged as a warning with no names);
   `deliver()` sends for real, saving and archiving the draw before the first email and each outcome
   as it happens (shared with the window); `run(send=True)` refuses a second draw for the same
@@ -153,13 +156,13 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `parse_args()` / `main()` (`--send`, `--again`, `--debug` | `--hide-draw`, `--config`, `--event`,
   `--output`, `--version`), which adopts legacy files and prunes every history first.
 - `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave, events (open,
-  create or copy, rename, delete with their history), who takes part, the switch for avoiding
+  create or copy, rename, delete with their history), who takes part, groups and `group_problem()`, the switch for avoiding
   earlier draws and its note, test draw, send, test
   emails, history recipients, resend, `draw_steps()`, `current_draw()`; `window.json` keeps the tutorial
   state and how the test emails went, by address; **no Tk**, fully tested), `wish_desk.py` (`WishDesk`:
   ask, remind, read, correct, locked once the draw is sent; no Tk either) with `wish_view.py` (its
   view and dialog), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
-  `dialogs.py` (modal callback-driven windows), `tour.py` (guided tour), `widgets.py`
+  `dialogs.py` (modal callback-driven windows), `groups_dialog.py` (the one for a group), `tour.py` (guided tour), `widgets.py`
   (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
 - Root: `run.bat|sh|command` (find Python 3.11+, no logic of their own) → `scripts/launch.py`
@@ -178,7 +181,7 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `TEXT_PAIRS` and must clear 4.5:1.
 - Type-hint new public functions (`mypy`: `disallow_untyped_defs`, `disallow_any_generics`). Raise
   the project's own exceptions, chained with `raise ... from e`. Log lazily (`%s`, ruff `G`).
-- Config is validated at load time: duplicate names, malformed restrictions, non-numeric numbers,
+- Config is validated at load time: duplicate names, malformed restrictions or groups, non-numeric numbers,
   an unsupported `app.language`, a bad `gift` section, a non-boolean `active` or
   `avoid_past_draws` or `ask_wishes`, and bad `events` (duplicate names or ids, an id that is not a slug, a
   `continues` that names no event or loops, unknown keys, both layouts at once, an
@@ -186,16 +189,16 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - Layering points downward only: `models`/`validators` never import a service; no service imports
   `__main__`; nothing below `gui/` imports Tk.
 - **Domain invariants**: a single cycle (no fixed points, no sub-cycles), everyone gives and
-  receives once, symmetric restrictions; a resend reuses the archived assignment, never a new draw.
+  receives once, symmetric restrictions, no two members of a group together; a resend reuses the archived assignment, never a new draw.
   No email of a draw goes out before that draw is in the history, and an attempt that never signs
   in changes neither the history nor the saved draw.
   Earlier draws are avoided only as far as possible: they may give way (and it is said, without
-  names), the restrictions never do.
+  names), the restrictions and the groups never do.
   Asking for ideas is optional and never holds up a draw; with it off nothing changes. What people
   wrote is passed on as they wrote it. Once the draw is sent its ideas are locked: the history keeps
   them and a resend repeats them.
   Only the open event's **players** (`active`) are drawn and emailed; someone left out keeps their
-  restrictions. Each event's history lives in `history/<id>`: the id never changes on a rename,
+  restrictions and their place in the groups. Each event's history lives in `history/<id>`: the id never changes on a rename,
   and deleting the event deletes its history, its ideas and its last draw.
   Tests assert invariants over many runs, never one expected mapping.
 - Version is single-sourced in `pyproject.toml` (SemVer); changes tracked in `CHANGELOG.md`. A

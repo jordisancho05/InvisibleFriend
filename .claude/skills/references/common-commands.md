@@ -67,7 +67,8 @@ pytest --cov=invisible_friend --cov-report=term-missing   # coverage (opt-in, no
   `INVISIBLE_FRIEND_HOME` at a temporary folder. A test that opens a socket is a bug.
 - Randomness: `SecretSantaService` shuffles, so assert **invariants** (it's a cycle, no forbidden
   pair, everyone appears once) — never a fixed expected mapping.
-- `tests/test_gui_app.py` needs a display; it skips itself where Tk cannot start (the CI's Linux jobs).
+- The tests that use the `root` fixture (`tests/test_gui_app.py`, part of `tests/test_groups.py`) need a
+  display; they skip themselves where Tk cannot start (the CI's Linux jobs).
   With `REQUIRE_TK=1` (the CI's Windows job, the release) that is a failure instead.
 
 ## Lint / format / types

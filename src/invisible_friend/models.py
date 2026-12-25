@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import combinations
 
 from invisible_friend.exceptions import ValidationError
 from invisible_friend.i18n import DEFAULT_LANGUAGE, Catalog
@@ -159,6 +160,14 @@ def unique_id(name: str, taken: Iterable[str]) -> str:
 
 
 @dataclass
+class Group:
+    """People who must not draw each other (a family...), by name: `Familia Gil`."""
+
+    name: str
+    members: list[str] = field(default_factory=list)
+
+
+@dataclass
 class EventData:
     """One event (Christmas, Epiphany...): its people, forbidden pairs and gift details."""
 
@@ -174,6 +183,8 @@ class EventData:
     avoid_past_draws: bool = True
     # Whether people are asked by email what they would like before the draw.
     ask_wishes: bool = False
+    # Each one stands for a restriction between every two of its members.
+    groups: list[Group] = field(default_factory=list)
 
     @property
     def players(self) -> list[Person]:
@@ -190,6 +201,43 @@ class EventData:
         for person in self.players:
             by_address.setdefault(person.email.casefold(), []).append(person.name)
         return [names for names in by_address.values() if len(names) > 1]
+
+    def forbidden_pairs(self) -> list[list[str]]:
+        """The restrictions plus every pair of people who share a group."""
+        shared = (combinations(group.members, 2) for group in self.groups)
+        return [*self.restrictions, *(list(pair) for pairs in shared for pair in pairs)]
+
+    def fewest_options(self) -> int:
+        """
+        How many other players the most restricted one may be paired with.
+
+        This, and not how many people play, is what tells whether a draw has room to
+        avoid the earlier ones and still be a surprise.
+        """
+        forbidden = {frozenset(pair) for pair in self.forbidden_pairs()}
+        names = [person.name for person in self.players]
+        return min(
+            (
+                sum(frozenset((name, other)) not in forbidden for other in names if other != name)
+                for name in names
+            ),
+            default=0,
+        )
+
+    def playing_members(self, group: Group) -> list[str]:
+        """The members of a group who take part this time."""
+        return [person.name for person in self.players if person.name in group.members]
+
+    def oversized_group(self) -> Group | None:
+        """
+        The group that makes the draw impossible on its own, if there is one.
+
+        In the cycle every two members need somebody from outside between them, so
+        a group can hold at most half of the players.
+        """
+        largest = max(self.groups, key=lambda g: len(self.playing_members(g)), default=None)
+        size = len(self.playing_members(largest)) if largest else 0
+        return largest if size > 1 and 2 * size > len(self.players) else None
 
 
 @dataclass

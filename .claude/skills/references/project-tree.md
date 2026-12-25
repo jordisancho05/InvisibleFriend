@@ -48,6 +48,7 @@ Pinvisiblefriend/
 │       │   ├── wish_view.py  # The Ideas view and one person's dialog
 │       │   ├── app.py        # SantaApp: header, sidebar, views, worker threads; main()
 │       │   ├── dialogs.py    # Person / restriction / event / recipients / confirm / message / text
+│       │   ├── groups_dialog.py  # Create or edit a group (a family...)
 │       │   ├── tour.py       # Guided tour (Continue / Skip)
 │       │   ├── widgets.py    # FlatButton, NavItem, table, ChristmasHeader, window icon
 │       │   ├── theme.py      # Palette (WCAG-checked), fonts, ttk styles
@@ -63,6 +64,7 @@ Pinvisiblefriend/
 │   ├── mailbox.py            # An in-memory IMAP mailbox for the tests
 │   ├── test_replies.py / test_reply_service.py / test_wishes.py / test_wish_desk.py
 │   ├── test_main.py          # Pins that the default run never sends email
+│   ├── test_groups.py        # Groups, from the settings file to the window
 │   ├── test_gui_controller.py  # The window's logic, no display needed
 │   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
 │   ├── test_gui_theme.py     # Every text/background pair clears WCAG AA (4.5:1)

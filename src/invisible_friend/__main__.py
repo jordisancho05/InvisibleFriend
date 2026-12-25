@@ -22,7 +22,11 @@ from pathlib import Path
 
 from invisible_friend import __version__
 from invisible_friend.config import Config
-from invisible_friend.exceptions import AlreadySentError, InvisibleFriendError
+from invisible_friend.exceptions import (
+    AlreadySentError,
+    ImpossibleDrawError,
+    InvisibleFriendError,
+)
 from invisible_friend.history import (
     Delivery,
     DrawHistory,
@@ -67,7 +71,7 @@ class InvisibleFriendApp:
         logger.info("Initializing Invisible Friend application")
         self.paths = paths or app_paths()
         self.config = Config(config_path or self.paths.settings_file, self.paths.env_file, event)
-        self.validator = PairValidator(self.config.restrictions)
+        self.validator = PairValidator(self.config.event.forbidden_pairs())
         self.secret_santa_service = SecretSantaService(self.validator, self.config.max_attempts)
         self._clock = clock
         self.history = DrawHistory(self.paths.event_history_dir(self.config.event.id), clock)
@@ -119,8 +123,13 @@ class InvisibleFriendApp:
 
         Returns:
             Assignments dict
+
+        Raises:
+            ImpossibleDrawError: If no draw respects the restrictions and the groups;
+                it names the group when a single one is to blame
         """
         try:
+            self._refuse_oversized_group()
             earlier = previous_draws(self.config.data, self.paths, self._clock)
             # Only the people taking part this time; the others keep their place
             # (and their restrictions) in the list for the next draw.
@@ -145,6 +154,17 @@ class InvisibleFriendApp:
                 "no draw without it was found"
             )
         return assignments
+
+    def _refuse_oversized_group(self) -> None:
+        """Say which group leaves no possible draw, instead of searching for one."""
+        event = self.config.event
+        group = event.oversized_group()
+        if group is not None:
+            raise ImpossibleDrawError(
+                f"No draw is possible: {len(event.playing_members(group))} of the "
+                f"{len(event.players)} people taking part are in the group {group.name!r}, "
+                f"and a group can hold at most half of them ({len(event.players) // 2})"
+            )
 
     def show_assignments(self, assignments: dict[Person, Person]) -> None:
         """

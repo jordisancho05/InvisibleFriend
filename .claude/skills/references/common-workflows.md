@@ -38,6 +38,8 @@
    `tests/test_secret_santa.py` for the invariants over many runs. Never assert one concrete mapping.
 - Gotcha: earlier draws are a *preference*, not a restriction: they go through `avoiding()` and
   `_stricter_rules()`, which give way step by step (`Overlap`). Restrictions never do.
+- Gotcha: groups are expanded into pairs by `EventData.forbidden_pairs()`, only where `__main__.py` builds
+  the validator. Whatever needs to know who can draw whom uses that, not `restrictions` alone.
 - Gotcha: a stricter rule can make the problem unsatisfiable; assert the `AssignmentError` path too.
 - Gotcha: anything that iterates givers in cycle order and shows or logs them leaks the draw.
 
