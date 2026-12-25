@@ -173,8 +173,8 @@ always. Turn it on in **Ideas**, about a week before the draw:
   did not answer is told so.
 - **After the draw the ideas are locked.** They can no longer be changed, and resending an email from
   History repeats it with the same ideas.
-- **Photos and files are not passed on**: the app tells you who sent some, so that you can describe
-  them.
+- **Photos and files are not passed on**: the app tells you who sent some, or something it could not
+  read, so that you can describe them.
 
 The replies are matched by the code in the subject (`BCDFGH-7`), so they are recognised even from
 another address or from one that two people share, as long as nobody changes the subject. The app reads
@@ -201,7 +201,9 @@ program:
   on every start). The draws the next one has to avoid stay longer: one more year for each draw it
   looks back, two in all for a group of up to 8. Its last draw is saved as `draws/navidad.json`.
 - The gift ideas people send are in `wishes/navidad.json`, and in the history of the draw that
-  carried them. That file is deleted a year after it was started, or with its event.
+  carried them. That file is deleted a year after it was started, or with its event. If it gets
+  damaged, the app says so and sends no draw without the ideas: ask for them again (the damaged
+  file stays beside it as `navidad.broken-<date>.json`) or turn the step off.
 - `INVISIBLE_FRIEND_HOME=<folder>` puts everything in one folder instead (a portable install; the
   tests use it).
 - **Coming from an older version?** The first run from the project folder copies your

@@ -62,6 +62,11 @@ def test_everything_left_of_the_address_is_the_name(text: str, name: str) -> Non
         "| Ana | ana@example.com |",
         "Ana\u200e ana@example.com\u200b",
         "\ufeffAna ana@example.com",
+        "Ana ana@example.com <mailto:ana@example.com>",
+        "Ana mailto:ana@example.com",
+        "Ana <MAILTO:ana@example.com>",
+        "Ana ana@example.com <ana@example.com>",
+        "Ana ana@example.com (Ana@Example.com)",
     ],
 )
 def test_the_marks_of_other_programs_are_dropped(text: str) -> None:
@@ -83,8 +88,20 @@ def test_the_marks_of_other_programs_are_dropped(text: str) -> None:
         "Ana, ana@example.com, Luis Juan, luis@example.com; marta: marta@example.com;",
         '"Ana" <ana@example.com>, "Luis Juan" <luis@example.com>, marta <marta@example.com>',
         "1. Ana ana@example.com 2. Luis Juan luis@example.com 3. marta marta@example.com",
+        "Ana ana@example.com <mailto:ana@example.com>, Luis Juan luis@example.com"
+        " <mailto:luis@example.com>; marta marta@example.com <mailto:marta@example.com>",
     ],
-    ids=["lines", "blank lines", "slashes", "tight slashes", "spaces", "commas", "mail", "numbers"],
+    ids=[
+        "lines",
+        "blank lines",
+        "slashes",
+        "tight slashes",
+        "spaces",
+        "commas",
+        "mail",
+        "numbers",
+        "links",
+    ],
 )
 def test_several_people_at_once(text: str) -> None:
     """One per line or many on the same line, in the order they were written."""

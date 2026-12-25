@@ -10,8 +10,8 @@ from __future__ import annotations
 import imaplib
 from dataclasses import dataclass, field
 from datetime import datetime
-from email import policy
-from email.message import EmailMessage
+from email import message_from_bytes, policy
+from email.message import EmailMessage, Message
 from types import TracebackType
 from typing import Self
 
@@ -35,11 +35,16 @@ def reply(
     return message
 
 
+def raw_reply(content: bytes) -> Message:
+    """A reply exactly as it arrived, for the ones no decent program would write."""
+    return message_from_bytes(content, policy=policy.compat32)
+
+
 @dataclass
 class FakeMailbox:
     """Folders with messages. Patch `imaplib.IMAP4_SSL` with one: calling it opens it."""
 
-    folders: dict[str, list[tuple[datetime, EmailMessage]]] = field(default_factory=dict)
+    folders: dict[str, list[tuple[datetime, Message]]] = field(default_factory=dict)
     login_error: Exception | None = None
     select_error: Exception | None = None
     commands: list[tuple[str, ...]] = field(default_factory=list)
@@ -49,7 +54,7 @@ class FakeMailbox:
         for name in ("INBOX", ALL_MAIL, JUNK):
             self.folders.setdefault(name, [])
 
-    def add(self, message: EmailMessage, when: datetime, folder: str = ALL_MAIL) -> None:
+    def add(self, message: Message, when: datetime, folder: str = ALL_MAIL) -> None:
         self.folders[folder].append((when, message))
 
     # -- what imaplib offers -------------------------------------------------

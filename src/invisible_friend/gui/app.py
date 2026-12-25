@@ -22,9 +22,11 @@ from tkinter import ttk
 
 from invisible_friend.exceptions import (
     EmailError,
+    InvisibleFriendError,
     LoginRejectedError,
     MailboxRefusedError,
     ServerUnreachableError,
+    WishesUnreadableError,
 )
 from invisible_friend.gui.controller import (
     BatchResult,
@@ -33,6 +35,7 @@ from invisible_friend.gui.controller import (
     InputError,
     SendResult,
     Step,
+    ideas_problem,
     mask_email,
 )
 from invisible_friend.gui.dialogs import (
@@ -279,6 +282,8 @@ class SantaApp:
             return self.t("errors.offline")
         if isinstance(error, MailboxRefusedError):
             return self.t("wishes.error_mailbox")
+        if isinstance(error, WishesUnreadableError):
+            return self.t(ideas_problem(error))
         if isinstance(error, EmailError):
             return self.t("gui.send_failed", error=error)
         logger.exception("Unexpected error in the window", exc_info=error)
@@ -1044,7 +1049,7 @@ class SantaApp:
     def show_email_preview(self) -> TextDialog | None:
         try:
             subject, body = self.controller.preview_email()
-        except InputError as e:
+        except InvisibleFriendError as e:
             self.message(self.explain(e))
             return None
         return TextDialog(

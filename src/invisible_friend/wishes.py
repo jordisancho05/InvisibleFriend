@@ -7,6 +7,9 @@ one never reach a new draw, and asking again starts afresh.
 Every message is kept, in order, and whoever gives to that person reads them as they
 were written: a change of mind ("not the scarf after all") needs nobody to interpret
 it. The organiser may put it in better words, and that is read instead.
+
+A file that cannot be read is never taken for "nobody was asked": the next change would
+write over everybody's ideas, and the draw would go out without them.
 """
 
 import secrets
@@ -16,7 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from invisible_friend.exceptions import InvisibleFriendError
+from invisible_friend.exceptions import (
+    InvisibleFriendError,
+    WishesDamagedError,
+    WishesUnreadableError,
+)
 from invisible_friend.history import Delivery, years_before
 from invisible_friend.models import ConfigData, GiftDetails, Wish
 from invisible_friend.paths import AppPaths
@@ -62,8 +69,9 @@ class Answers:
     def wish(self, name: str) -> Wish:
         """What the person who gives to them will read."""
         kinds = [(text, classify(text, name)) for text in self.texts()]
-        # Even when they do not know, their words go along: nothing is lost if the
-        # app took for a doubt what was an idea. Only an "ok, thanks" is left out.
+        # Even when they do not know, their words go along: nothing is lost if the app
+        # took for a doubt what was an idea, and "no, not that" changes what came before.
+        # Only an "ok, thanks" is left out.
         texts = tuple(text for text, kind in kinds if kind != "nothing")
         if any(kind == "ideas" for _, kind in kinds):
             return Wish("ideas", texts)
@@ -91,7 +99,12 @@ class WishRound:
 
 
 class WishStore:
-    """Keeps the ideas of one event."""
+    """
+    Keeps the ideas of one event.
+
+    With a file that cannot be read every method raises WishesUnreadableError and writes
+    nothing. If it is damaged for good (WishesDamagedError), asking again starts afresh.
+    """
 
     def __init__(self, path: Path, clock: Callable[[], datetime] = datetime.now) -> None:
         """
@@ -111,8 +124,20 @@ class WishStore:
         return found if found is not None and found.started.date() > since else None
 
     def ensure(self, gift: GiftDetails, names: Iterable[str]) -> WishRound:
-        """The current request with a number for each of those people, starting one if needed."""
-        found = self.current(gift)
+        """
+        The current request with a number for each of those people, starting one if needed.
+
+        It is what asking for ideas does, so it is also the way out of a damaged file: that
+        one is kept aside.
+        """
+        try:
+            found = self.current(gift)
+        except WishesDamagedError:
+            self._set_aside()
+            found = None
+        return self._save(self._including(found, names))
+
+    def _including(self, found: WishRound | None, names: Iterable[str]) -> WishRound:
         if found is None:
             code = "".join(secrets.choice(CODE_LETTERS) for _ in range(CODE_LENGTH))
             found = WishRound(code, self._now())
@@ -122,13 +147,13 @@ class WishStore:
             if name not in people:
                 issued += 1
                 people[name] = Answers(issued)
-        return self._save(replace(found, people=people, issued=issued))
+        return replace(found, people=people, issued=issued)
 
     def note_sent(
         self, gift: GiftDetails, outcomes: Mapping[str, Delivery], reminder: bool = False
     ) -> None:
         """Record how the request, or the reminder, went for each person."""
-        found = self.ensure(gift, outcomes)
+        found = self._including(self.current(gift), outcomes)
         people = {
             name: self._sent(answers, outcomes[name], reminder) if name in outcomes else answers
             for name, answers in found.people.items()
@@ -169,7 +194,7 @@ class WishStore:
 
     def correct(self, gift: GiftDetails, name: str, text: str | None) -> None:
         """Put the organiser's wording in place of the messages; None goes back to them."""
-        found = self.ensure(gift, [name])
+        found = self._including(self.current(gift), [name])
         answers = found.people[name]
         correction = None if text is None else Correction(text.strip(), len(answers.messages))
         people = {**found.people, name: replace(answers, correction=correction)}
@@ -177,21 +202,23 @@ class WishStore:
 
     def rename(self, old: str, new: str) -> None:
         """Somebody's name changed: what they asked for is still theirs."""
-        found = self._load()
+        found = self._load_unless_damaged()
         if found is not None and old in found.people:
             people = {new if name == old else name: a for name, a in found.people.items()}
             self._save(replace(found, people=people))
 
     def remove(self, name: str) -> None:
         """Forget somebody who is no longer in the list."""
-        found = self._load()
+        found = self._load_unless_damaged()
         if found is not None and name in found.people:
             people = {other: a for other, a in found.people.items() if other != name}
             self._save(replace(found, people=people))
 
     def delete(self) -> None:
-        """Forget everything: the event was deleted."""
+        """Forget everything, damaged files too: the event was deleted."""
         self.path.unlink(missing_ok=True)
+        for broken in self.path.parent.glob(f"{self.path.stem}.broken-*.json"):
+            broken.unlink(missing_ok=True)
 
     def _now(self) -> datetime:
         return self._clock().replace(microsecond=0)
@@ -199,14 +226,53 @@ class WishStore:
     # -- the file ------------------------------------------------------------
 
     def _load(self) -> WishRound | None:
-        """What the file says, or None when there is none or it cannot be read."""
-        if not self.path.is_file():
-            return None
+        """
+        What the file says, or None when there is none.
+
+        Raises:
+            WishesDamagedError: If it was read but it makes no sense
+            WishesUnreadableError: If it cannot be read, which may be just for now
+        """
+        name = self.path.name
         try:
-            return _round_from(FileHandler.load_json(self.path))
-        except (InvisibleFriendError, AttributeError, KeyError, TypeError, ValueError):
-            logger.warning("Ignoring the unreadable ideas in %s", self.path.name)
+            self.path.stat()
+        except FileNotFoundError:
             return None
+        except OSError as e:
+            raise WishesUnreadableError(f"The ideas in {name} cannot be read: {e}") from e
+        damaged = (
+            f"The ideas in {name} are damaged and cannot be read. Ask for them again in the "
+            "window (Ideas), or turn that step off to go on without them"
+        )
+        try:
+            data = FileHandler.load_json(self.path)
+        except InvisibleFriendError as e:
+            if isinstance(e.__cause__, ValueError):
+                raise WishesDamagedError(damaged) from e
+            raise WishesUnreadableError(f"The ideas in {name} cannot be read: {e}") from e
+        try:
+            return _round_from(data)
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise WishesDamagedError(damaged) from e
+
+    def _load_unless_damaged(self) -> WishRound | None:
+        """The file, when there is something in it to put up to date."""
+        try:
+            return self._load()
+        except WishesDamagedError:
+            logger.warning("The ideas in %s are damaged: left as they are", self.path.name)
+            return None
+
+    def _set_aside(self) -> None:
+        """Keep a damaged file with another name: somebody may still get something out of it."""
+        broken = self.path.with_name(
+            f"{self.path.stem}.broken-{self._now():%Y-%m-%d_%H-%M-%S}.json"
+        )
+        try:
+            self.path.replace(broken)
+        except OSError as e:
+            raise WishesUnreadableError(f"Could not set aside {self.path.name}: {e}") from e
+        logger.warning("Damaged ideas kept as %s", broken.name)
 
     def _save(self, found: WishRound) -> WishRound:
         FileHandler.save_json(self.path, _round_document(found))
@@ -222,6 +288,10 @@ def wishes_for_draw(
     Returns:
         Name -> wish, or None when the event does not ask for ideas or nobody was asked:
         the emails then say nothing about them
+
+    Raises:
+        WishesUnreadableError: If there are ideas but they cannot be read. No draw goes
+            out as if nobody had asked for anything
     """
     event = data.event
     if not event.ask_wishes:
@@ -244,11 +314,22 @@ def prune_wishes(paths: AppPaths, clock: Callable[[], datetime] = datetime.now) 
     if not folder.is_dir():
         return
     cutoff = years_before(clock())
-    for path in folder.glob("*.json"):
+    for path in list(folder.glob("*.json")):
+        try:
+            if _started(path, clock) < cutoff:
+                path.unlink(missing_ok=True)
+                logger.info("Removed the old ideas in %s", path.name)
+        except (OSError, WishesUnreadableError) as e:
+            logger.warning("Could not check how old %s is: %s", path.name, e)
+
+
+def _started(path: Path, clock: Callable[[], datetime]) -> datetime:
+    """When some ideas were asked for; of a damaged file only its last change is known."""
+    try:
         found = WishStore(path, clock)._load()
-        if found is not None and found.started < cutoff:
-            path.unlink(missing_ok=True)
-            logger.info("Removed the old ideas in %s", path.name)
+    except WishesDamagedError:
+        found = None
+    return found.started if found else datetime.fromtimestamp(path.stat().st_mtime)
 
 
 def _round_document(found: WishRound) -> dict[str, Any]:

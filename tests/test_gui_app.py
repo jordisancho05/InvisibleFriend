@@ -378,6 +378,43 @@ def test_not_being_able_to_read_does_not_stop_the_draw(ideas: SantaApp) -> None:
     assert ideas.t("wishes.send_not_read", reason=ideas.t("errors.offline")) in asked[0]
 
 
+def test_a_surprise_while_reading_does_not_stop_the_draw_either(ideas: SantaApp) -> None:
+    """Not only the errors somebody thought of: the question comes all the same."""
+    asked: list[str] = []
+    with (
+        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch.object(ideas.wishes.desk, "read", side_effect=IndexError("odd")),
+    ):
+        ideas.ask_send()
+        _finish_job(ideas)
+
+    assert len(asked) == 1
+    assert ideas.t("wishes.send_not_read", reason=ideas.explain(IndexError("odd"))) in asked[0]
+
+
+def test_damaged_ideas_are_explained_and_can_be_asked_for_again(ideas: SantaApp) -> None:
+    """No table that looks as if nobody had answered, and no question to send the draw."""
+    ideas.controller.wish_store.path.write_text("not json", encoding="utf-8")
+
+    ideas.show("wishes")
+
+    assert ideas.t("wishes.error_damaged") in _texts(ideas.content)
+    assert ideas.wishes.tree is None
+    assert len(ideas.action_buttons) == 1
+    dialog = ideas.wishes.pick_ask()
+    assert dialog is not None
+    assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
+
+    with (
+        patch.object(ideas, "confirm_send") as confirm,
+        patch.object(ideas, "message") as message,
+    ):
+        ideas.ask_send()
+        _finish_job(ideas)
+    confirm.assert_not_called()
+    message.assert_called_once_with(ideas.t("wishes.error_damaged"))
+
+
 def test_once_the_draw_is_sent_the_ideas_can_only_be_read(ideas: SantaApp) -> None:
     """No button works but the one to look, and what it opens cannot be edited."""
     with patch("smtplib.SMTP_SSL"):

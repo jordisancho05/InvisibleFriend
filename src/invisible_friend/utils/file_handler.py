@@ -3,8 +3,9 @@
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from invisible_friend.exceptions import InvisibleFriendError
 from invisible_friend.paths import restrict_to_owner
@@ -12,8 +13,10 @@ from invisible_friend.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# On Windows a file that another program has open (an antivirus, a backup) cannot
-# be replaced. It lasts an instant, so it is worth a few more tries.
+Result = TypeVar("Result")
+
+# On Windows a file that another program has open (an antivirus, a backup) cannot be
+# replaced, nor sometimes read. It lasts an instant, so it is worth a few more tries.
 REPLACE_ATTEMPTS = 5
 REPLACE_WAIT = 0.05  # seconds between tries
 
@@ -53,19 +56,20 @@ class FileHandler:
             Loaded data
 
         Raises:
-            InvisibleFriendError: If loading fails
+            InvisibleFriendError: If loading fails; its cause is a ValueError when the
+                file was read but what it holds is not JSON
         """
         try:
-            if not path.exists():
-                raise InvisibleFriendError(f"File not found: {path}")
-
-            with open(path, encoding="utf-8") as f:
-                data: dict[str, Any] = json.load(f)
+            text = FileHandler._insist(lambda: path.read_text(encoding="utf-8"))
+            data: dict[str, Any] = json.loads(text)
             logger.info("Data loaded from %s", path)
             return data
         except json.JSONDecodeError as e:
             logger.error("Error parsing JSON %s: %s", path, e)
             raise InvisibleFriendError(f"Error loading JSON: {e}") from e
+        except FileNotFoundError as e:
+            logger.error("File not found: %s", path)
+            raise InvisibleFriendError(f"File not found: {path}") from e
         except Exception as e:
             logger.error("Error loading file %s: %s", path, e)
             raise InvisibleFriendError(f"Error loading file: {e}") from e
@@ -97,22 +101,20 @@ class FileHandler:
                 handle.write(text)
             # O_CREAT's mode does not apply to a leftover temporary file.
             restrict_to_owner(temporary)
-            FileHandler._replace(temporary, path)
+            FileHandler._insist(lambda: os.replace(temporary, path))
         except OSError as e:
             logger.error("Error writing file %s: %s", path, e)
             raise InvisibleFriendError(f"Error writing {path.name}: {e}") from e
 
     @staticmethod
-    def _replace(temporary: Path, path: Path) -> None:
-        """Put the temporary file in its place, insisting while another program holds it."""
-        for attempt in range(1, REPLACE_ATTEMPTS + 1):
+    def _insist(action: Callable[[], Result]) -> Result:
+        """Do something with a file, trying again while another program holds it."""
+        for _ in range(REPLACE_ATTEMPTS - 1):
             try:
-                os.replace(temporary, path)
-                return
+                return action()
             except PermissionError:
-                if attempt == REPLACE_ATTEMPTS:
-                    raise
                 time.sleep(REPLACE_WAIT)
+        return action()
 
     @staticmethod
     def save_assignments(path: Path, assignments: dict[str, str]) -> None:

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
-from invisible_friend.exceptions import InvisibleFriendError
+from invisible_friend.exceptions import WishesDamagedError, WishesUnreadableError
 from invisible_friend.gui.controller import BatchResult, mask_email
 from invisible_friend.gui.dialogs import ConfirmDialog, RecipientsDialog, ThemedDialog
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts
@@ -161,22 +161,34 @@ class WishView:
         ).pack(fill="x")
 
         self.tree = None
-        self.rows = self.desk.rows() if event.ask_wishes else []
+        self.rows = []
+        asked, notes = False, ""
+        problem: WishesUnreadableError | None = None
         if event.ask_wishes:
-            self._toolbar(parent, locked)
+            try:
+                self.rows = self.desk.rows()
+                asked, notes = self.desk.current() is not None, self._notes()
+            except WishesUnreadableError as e:
+                problem = e
+                if isinstance(e, WishesDamagedError):
+                    self.rows = self.desk.rows_of(None)  # asking again is the way out
+            self._toolbar(parent, locked, asked, problem is None)
         # Above the table: in a small window it is the table that gives way.
         app.progress = ttk.Progressbar(
             parent, style="Santa.Horizontal.TProgressbar", mode="determinate", length=420
         )
         app.status = label(parent, "", app.fonts, "body", "green_text", wrap=640)
         app.status.pack(fill="x")
-        if event.ask_wishes:
-            self._people(parent)
+        if problem is not None:
+            label(parent, app.explain(problem), app.fonts, "body", "red_text", wrap=640).pack(
+                fill="x", pady=(0, SPACING["sm"])
+            )
+        elif event.ask_wishes:
+            self._people(parent, notes)
 
-    def _toolbar(self, parent: tk.Frame, locked: bool) -> None:
+    def _toolbar(self, parent: tk.Frame, locked: bool, asked: bool, readable: bool) -> None:
         app = self.app
         bar = app.toolbar(parent)
-        asked = self.desk.current() is not None
         for key, command, kind, ready in (
             ("ask", self.pick_ask, "secondary" if asked else "primary", True),
             ("remind", self.pick_reminder, "secondary", asked),
@@ -190,15 +202,13 @@ class WishView:
                 button.set_enabled(False)
         see = app.button(bar, app.t("wishes.see"), self.open_person)
         see.pack(side="left")
-        see.set_enabled(bool(self.rows))
+        see.set_enabled(bool(self.rows) and readable)
 
-    def _people(self, parent: tk.Frame) -> None:
+    def _people(self, parent: tk.Frame, notes: str) -> None:
         app = self.app
-        counts = label(
-            parent, f"{app.t('wishes.summary', **self.desk.summary())}\n{self._read_note()}",
-            app.fonts, "small", "text_muted", wrap=640,
-        )  # fmt: skip
-        counts.pack(fill="x", pady=(0, SPACING["sm"]))
+        label(parent, notes, app.fonts, "small", "text_muted", wrap=640).pack(
+            fill="x", pady=(0, SPACING["sm"])
+        )
         self.tree = table(
             parent,
             [
@@ -219,13 +229,16 @@ class WishView:
         if not self.rows:
             empty_hint(self.tree, app.t("wishes.empty"), app.fonts)
 
-    def _read_note(self) -> str:
-        read = self.desk.last_read()
+    def _notes(self) -> str:
+        """The counts, and when the replies were last read."""
+        app, read = self.app, self.desk.last_read()
+        counts = app.t("wishes.summary", **self.desk.summary())
         if read is None:
-            return self.app.t("wishes.never_read")
-        return self.app.t(
+            return f"{counts}\n{app.t('wishes.never_read')}"
+        when = app.t(
             "wishes.last_read", day=read.day, month=read.month, hour=read.hour, minute=read.minute
         )
+        return f"{counts}\n{when}"
 
     def _state_text(self, row: WishRow) -> str:
         state = self.app.t(f"wishes.state_{row.state}")
@@ -260,6 +273,11 @@ class WishView:
             return None
         name = self.rows[index].name
         locked = self.desk.locked()
+        try:
+            answers = self.desk.answers(name)
+        except WishesUnreadableError as e:
+            app.message(app.explain(e))
+            return None
 
         def save(text: str) -> None:
             if app.attempt(lambda: self.desk.correct(name, text), saved=False):
@@ -270,7 +288,7 @@ class WishView:
                 app.say(app.t("wishes.restored"))
 
         return WishDialog(
-            app.root, app.fonts, app.catalog, name, self.desk.answers(name),
+            app.root, app.fonts, app.catalog, name, answers,
             None if locked else save, None if locked else restore,
         )  # fmt: skip
 
@@ -327,15 +345,15 @@ class WishView:
         """
         Bring the last replies, then ask to confirm the real delivery.
 
-        Not being able to read them does not stop the draw: the organiser is told, and
-        decides whether the ones already there will do.
+        Not being able to read them does not stop the draw, whatever the reason: the
+        organiser is told, and decides whether the ones already there will do.
         """
         report = self._reading()
 
-        def work() -> InvisibleFriendError | None:
+        def work() -> Exception | None:
             try:
                 self.desk.read(report)
-            except InvisibleFriendError as e:
+            except Exception as e:  # noqa: BLE001 - the question that follows says it
                 return e
             return None
 
@@ -356,7 +374,11 @@ class WishView:
             names = ", ".join(payload)
             app.say(app.t("wishes.read_new" if names else "wishes.read_nothing", names=names))
         elif kind == "wishes_before_send":
-            note = app.t("wishes.send_summary", **self.desk.summary())
+            try:
+                note = app.t("wishes.send_summary", **self.desk.summary())
+            except WishesUnreadableError as e:
+                app.message(app.explain(e))  # the draw would go out without anybody's ideas
+                return None
             if isinstance(payload, Exception):
                 reason = app.explain(payload)
                 note += "\n\n" + app.t("wishes.send_not_read", reason=reason)

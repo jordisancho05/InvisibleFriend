@@ -6,19 +6,27 @@ Emails go to a patched `smtplib.SMTP_SSL` and replies come from a mailbox in mem
 import imaplib
 import re
 import smtplib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from email import message_from_string, policy
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from invisible_friend.config import Config
-from invisible_friend.exceptions import LoginRejectedError
+from invisible_friend.exceptions import (
+    LoginRejectedError,
+    WishesDamagedError,
+    WishesUnreadableError,
+)
 from invisible_friend.gui.controller import GuiController, InputError
 from invisible_friend.gui.wish_desk import EXCERPT, WishDesk
 from invisible_friend.i18n import Catalog
 from invisible_friend.models import Wish
 from invisible_friend.paths import app_paths
+from invisible_friend.utils import file_handler
 from tests.mailbox import FakeMailbox, reply
 
 NAMES = ("Alice", "Bob", "Charlie", "Diana")
@@ -443,3 +451,86 @@ def test_who_does_not_take_part_is_not_listed(control: GuiController, desk: Wish
     assert [row.name for row in desk.rows()] == ["Alice", "Bob", "Charlie"]
     assert desk.summary() == {"ideas": 0, "unsure": 0, "none": 3}
     assert all("reloj" not in body for _, body in _send(control).values())
+
+
+@contextmanager
+def _in_use(path: Path) -> Iterator[None]:
+    """Another program, such as an antivirus, keeps the app from opening one file."""
+    read = Path.read_text
+
+    def read_text(self: Path, *args: str, **options: str) -> str:
+        if self == path:
+            raise PermissionError(13, "in use")
+        return read(self, *args, **options)
+
+    with patch.object(file_handler, "REPLACE_WAIT", 0), patch.object(Path, "read_text", read_text):
+        yield
+
+
+def test_the_draw_waits_until_the_ideas_can_be_read(control: GuiController, desk: WishDesk) -> None:
+    """Sent without them, nobody would know that Bob had asked for a book."""
+    _ask(desk)
+    _answer(desk, ("Bob", "Un libro"))
+
+    with (
+        _in_use(control.wish_store.path),
+        patch("smtplib.SMTP_SSL") as mock_smtp,
+        pytest.raises(WishesUnreadableError),
+    ):
+        assert _step(control) == ("missing", "wishes.error_unreadable")
+        assert desk.to_read(), "reading the replies says what is wrong"
+        control.send()
+
+    mock_smtp.return_value.__enter__.return_value.sendmail.assert_not_called()
+    assert control.current_draw() is None
+    assert any("Un libro" in body for _, body in _send(control).values())
+
+
+def test_a_person_changes_together_with_their_ideas_or_not_at_all(
+    control: GuiController, desk: WishDesk
+) -> None:
+    """Renamed on one side only, Alicia would have lost what she asked for."""
+    _ask(desk)
+    _answer(desk, ("Alice", "Una bufanda"))
+
+    with _in_use(control.wish_store.path):
+        with pytest.raises(WishesUnreadableError):
+            control.update_person("Alice", "Alicia", "alicia@example.com")
+        with pytest.raises(WishesUnreadableError):
+            control.remove_person("Alice")
+
+    assert [person.name for person in control.data.participants] == list(NAMES)
+    assert desk.rows()[0].excerpt == "Una bufanda"
+
+
+def test_damaged_ideas_are_said_and_asking_again_puts_it_right(
+    control: GuiController, desk: WishDesk
+) -> None:
+    """The codes are gone with the file, so people have to answer to the new ones."""
+    _ask(desk)
+    control.wish_store.path.write_text("not json", encoding="utf-8")
+
+    assert _step(control) == ("missing", "wishes.error_damaged")
+    with pytest.raises(WishesDamagedError):
+        _send(control)
+    assert [row.name for row in desk.rows_of(None)] == list(NAMES)
+
+    _ask(desk)
+    _answer(desk, ("Alice", "Una bufanda"))
+    assert desk.summary() == {"ideas": 1, "unsure": 0, "none": 3}
+
+
+def test_a_request_that_went_out_is_never_reported_as_failed(
+    control: GuiController, desk: WishDesk
+) -> None:
+    """Only the note of how it went is lost: asking again would send it twice."""
+    with (
+        patch("smtplib.SMTP_SSL"),
+        patch.object(
+            type(control.wish_store), "note_sent", side_effect=WishesUnreadableError("in use")
+        ),
+    ):
+        result = desk.ask(list(NAMES))
+
+    assert (result.sent, result.failed) == (4, [])
+    assert desk.current() is not None

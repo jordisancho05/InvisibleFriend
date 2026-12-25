@@ -119,6 +119,24 @@ def test_a_file_held_for_an_instant_is_written_all_the_same(
     assert path.read_text(encoding="utf-8") == "new: 1\n"
 
 
+def test_a_file_held_for_an_instant_is_read_all_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same antivirus can keep the app from opening its own file."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    path = tmp_path / "draw.json"
+    held = [PermissionError(13, "in use")] * (REPLACE_ATTEMPTS - 1)
+
+    with patch.object(Path, "read_text", side_effect=[*held, '{"a": 1}']):
+        assert FileHandler.load_json(path) == {"a": 1}
+
+    with (
+        patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")),
+        pytest.raises(InvisibleFriendError),
+    ):
+        FileHandler.load_json(path)
+
+
 def test_a_file_held_for_good_is_an_error_and_keeps_the_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

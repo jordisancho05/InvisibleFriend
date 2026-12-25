@@ -237,6 +237,7 @@ class InvisibleFriendApp:
             ConfigError: If the sender's credentials are missing
             EmailError: If the SMTP session cannot be opened at all (nothing was
                 sent and nothing is archived)
+            WishesUnreadableError: If the ideas cannot be read (the same)
             InvisibleFriendError: If the draw cannot be saved or archived (nothing was sent)
         """
         formatted = self.secret_santa_service.get_formatted_assignments(assignments)

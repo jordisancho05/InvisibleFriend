@@ -25,6 +25,8 @@ from invisible_friend.exceptions import (
     ConfigError,
     ImpossibleDrawError,
     InvisibleFriendError,
+    WishesDamagedError,
+    WishesUnreadableError,
 )
 from invisible_friend.history import (
     Delivery,
@@ -141,6 +143,12 @@ class Recipient:
     status: str  # "sent", "failed" or "unknown"
 
 
+def ideas_problem(error: WishesUnreadableError) -> str:
+    """The catalogue key that says why the ideas cannot be read, and what to do."""
+    damaged = isinstance(error, WishesDamagedError)
+    return "wishes.error_damaged" if damaged else "wishes.error_unreadable"
+
+
 def mask_email(address: str) -> str:
     """Show an address without giving it away: ``p***@gmail.com``."""
     local, _, domain = address.partition("@")
@@ -250,6 +258,9 @@ class GuiController:
         person = self._make_person(
             name, email, replacing=old_name, active=old.active if active is None else active
         )
+        if person.name != old_name:
+            # First of all: if the ideas cannot follow the new name, nothing changes.
+            self.wish_store.rename(old_name, person.name)
         self.data.participants[index] = person
         if person.name != old_name:
             self.data.restrictions = [
@@ -262,8 +273,6 @@ class GuiController:
             self._changed()  # just the address: the test draw still holds
         else:
             self._draw_changed()
-        if person.name != old_name:
-            self.wish_store.rename(old_name, person.name)
         self._forget_unlisted_addresses()
         return person
 
@@ -272,14 +281,15 @@ class GuiController:
 
         They leave their groups too; a group left with one person goes with them.
         """
-        del self.data.participants[self._index_of(name)]
+        index = self._index_of(name)
+        self.wish_store.remove(name)  # first: if it cannot be done, nothing changes
+        del self.data.participants[index]
         self.data.restrictions = [pair for pair in self.data.restrictions if name not in pair]
         event = self.data.event
         for group in event.groups:
             group.members = [member for member in group.members if member != name]
         event.groups = [group for group in event.groups if len(group.members) >= 2]
         self._draw_changed()
-        self.wish_store.remove(name)
         self._forget_unlisted_addresses()
 
     def set_active(self, name: str, active: bool) -> None:
@@ -667,6 +677,7 @@ class GuiController:
         Raises:
             InputError: If the sender is missing or no draw is possible
             EmailError: If the SMTP session cannot be opened at all (nothing was sent)
+            WishesUnreadableError: If the ideas for the emails cannot be read (the same)
         """
         if not self.has_credentials():
             raise InputError("errors.no_sender")
@@ -765,9 +776,12 @@ class GuiController:
 
     def _wishes_step(self) -> Step:
         """How asking for ideas goes: optional, so answers that never come hold nothing up."""
-        found = self.wish_store.current(self.data.gift)
         if self.current_draw() is not None:
             return Step("wishes", "done", "wishes.step_locked")
+        try:
+            found = self.wish_store.current(self.data.gift)
+        except WishesUnreadableError as e:
+            return Step("wishes", "missing", ideas_problem(e))
         if found is None:
             return Step("wishes", "todo", "wishes.step_todo")
         players = self.data.event.players

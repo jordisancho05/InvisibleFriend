@@ -35,6 +35,9 @@ _BETWEEN_PEOPLE = re.compile(r"(?<!\S)/|/(?!\S)")
 # soft hyphen, zero-width space, direction marks, byte order mark.
 _INVISIBLE = re.compile("[\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 
+# Copying a link brings it along: "Ana ana@example.com <mailto:ana@example.com>".
+_MAILTO = re.compile(r"\bmailto:", re.IGNORECASE)
+
 # "1. Ana", "2) Luis": the numbering of a list is not part of the name.
 _NUMBERING = re.compile(r"\d+ ?[.)-] ?(?=[^\W\d])")
 _BULLETS = " -–—•*·"
@@ -77,8 +80,13 @@ def read_people(text: str, taken: Iterable[str] = ()) -> PeopleList:
     for part in _parts(text):
         start = 0
         after_mistake = False
+        previous = ""
         for match in _ADDRESS.finditer(part):
             name, address = _tidy_name(part[start : match.start()]), match.group()
+            if not name and address.casefold() == previous:
+                start = match.end()  # the same address again: the link of the one before
+                continue
+            previous = address.casefold()
             problem = _problem(name, address, in_use, pasted)
             if problem is None:
                 people.append(Person(name, address))
@@ -106,7 +114,7 @@ def read_people(text: str, taken: Iterable[str] = ()) -> PeopleList:
 
 def _parts(text: str) -> Iterator[str]:
     """The lines, split again where a slash separates people."""
-    for line in _INVISIBLE.sub("", text).splitlines():
+    for line in _MAILTO.sub("", _INVISIBLE.sub("", text)).splitlines():
         yield from _BETWEEN_PEOPLE.split(_SLASH_AFTER_ADDRESS.sub(r"\1 / ", line))
 
 

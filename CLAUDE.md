@@ -98,7 +98,7 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `gift` delegate to the open event), `slugify()` / `unique_id()`, `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError` (with
   `ServerUnreachableError`, `LoginRejectedError`, `MailboxRefusedError`), `ValidationError`, `AssignmentError` (with
-  `ImpossibleDrawError`), `AlreadySentError`.
+  `ImpossibleDrawError`), `AlreadySentError`, `WishesUnreadableError` (with `WishesDamagedError`).
 - `validators.py` — `PairValidator`: restrictions as `set[frozenset[str]]` so `A-B` == `B-A`;
   `is_valid_pair()`, `validate_cycle()` (every edge, wrap-around included); `avoiding(both_ways,
   one_way)` = a stricter copy that also forbids earlier draws' pairs.
@@ -119,15 +119,20 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `check_login()` signs in and sends nothing. INFO names only the recipient.
 - `services/reply_service.py` — `ReplyService.fetch(code, since, known, progress)`: the replies to a
   request, over IMAP and read-only (all the mail and the spam, `imap_server()` = `smtp.X` → `imap.X`),
-  as `(number, Reply)`; skips our own emails and automatic answers.
+  as `(number, Reply)`; skips our own emails and automatic answers. A message that cannot be
+  understood comes back empty with `files=True` (look at it in the mailbox): it never stops the rest.
 - `replies.py` — text only: `reply_text()` / `clean_reply()` (without the quoted original or the
-  signature), `classify(text, name)` → `ideas` / `unsure` / `nothing` (its phrases are in the
+  signature), `classify(text, name)` → `ideas` / `unsure` (also "no, not that", which only
+  makes sense after what they wrote before) / `nothing` (just courtesy; its phrases are in the
   catalogues' `wishes` section, every language tried), `reference()` / `number_in()` (the subject's
   code, `BCDFGH-7`: one word per request, one number per person).
 - `wishes.py` — `WishStore(event file)`: the `WishRound` of the coming exchange, with each person's
   `Answers` (emails sent, every reply in order, the organiser's `Correction`); `wishes_for_draw()` =
   name → `Wish`, or `None` with the switch off or nobody asked (the emails then say nothing about
-  ideas); `tally()` = the counts; `prune_wishes()` deletes those older than a year.
+  ideas); `tally()` = the counts; `prune_wishes()` deletes those older than a year. A file that
+  exists but cannot be read is never taken for "nobody was asked": `WishesUnreadableError` (in
+  use) or `WishesDamagedError`; only `ensure()` (asking again) starts over from a damaged one, and
+  keeps it as `<id>.broken-<date>.json`.
 - `templates/email_template.py` — `EmailTemplate`: `subject(lang)`, `render_body(name, assigned,
   gift, lang, wish)`, `exchange_date()`, `budget()` (minimum alone, single amount or range),
   `test_subject()` / `render_test_body()`, `wishes_subject()` / `render_wishes_body()`. All copy comes
@@ -137,6 +142,7 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - `people_list.py` — `read_people(text, taken)` → `PeopleList(people, wrong)`: the people in a pasted
   text (address = from the `@` left to the first separator, name = all before it; a line break or
   ` / ` always separates people) and a `WrongLine` (text, catalogue key, values) for each mistake.
+  `mailto:` and the same address repeated as its link are dropped.
   It never guesses a pairing, and what is pasted is never logged.
 - `history.py` — `DrawHistory(event folder)`: one JSON per real send named
   `YYYY-MM-DD_HH-MM-SS.json`, with per-person `Delivery` (address, delivered, when) and the
@@ -149,8 +155,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   (only files it names); `prune_all(root)` prunes every event's folder.
 - `utils/logger.py` — `configure_logging(debug, log_dir, console)`: handlers on the package logger,
   attached once; the log defaults to the app log folder; the window passes `console=False`.
-  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text)` (owner-only, and it
-  insists while another program holds the file).
+  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text)` (owner-only);
+  both insist while another program holds the file.
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)`: the only place that builds the draw's rules
   (`PairValidator(event.forbidden_pairs())`); refuses an oversized group by name; draws the event's players
   avoiding `previous_draws()` (`overlap` = what gave way, logged as a warning with no names);
@@ -200,7 +206,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   in changes neither the history nor the saved draw.
   Earlier draws are avoided only as far as possible: they may give way (and it is said, without
   names), the restrictions and the groups never do.
-  Asking for ideas is optional and never holds up a draw; with it off nothing changes. What people
+  Asking for ideas is optional and never holds up a draw; with it off nothing changes. The one
+  exception is a file of ideas that cannot be read: nothing is sent as if there were none. What people
   wrote is passed on as they wrote it. Once the draw is sent its ideas are locked: the history keeps
   them and a resend repeats them.
   Only the open event's **players** (`active`) are drawn and emailed; someone left out keeps their

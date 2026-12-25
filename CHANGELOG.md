@@ -19,9 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   belongs to, even from another address or from one that two people share.
 - **"I don't know" in many forms** is told apart from an idea, in Spanish, Catalan and English. All
   that a person writes is kept in order and passed on in their own words, so a later change of mind
-  reaches whoever gives to them.
+  reaches whoever gives to them, even a short "no, not that".
 - **Checking the ideas before the draw**: the section shows what each person asked for and lets the
   organiser correct it. It never shows who gives to whom, and the log only says how many answered.
+- **Ideas are not lost without a word**: if their file cannot be read (another program has it, or it is
+  damaged) the app says so and does not send the draw as if nobody had asked for anything. A reply
+  it cannot understand is pointed out, and the others are read all the same.
 - **Ideas are locked once the draw is sent**: the history keeps the ones its emails carried, and a
   resend repeats them.
 - `python main.py --send` also puts the ideas already read in the emails. It does not ask for them or
@@ -35,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   people taking part.
 - **Paste a list of participants**: *Paste list*, in Participants, opens a box for many people at
   once, one or several per line: the name, then the address, with spaces, a comma, a semicolon, a
-  colon or a tab between them. The right ones are added; the wrong ones stay in the box with the
+  colon or a tab between them, or copied from an email with their links. The right ones are added; the wrong ones stay in the box with the
   reason (no name, no address, a malformed address, a name already taken or repeated) to be
   corrected and tried again.
 

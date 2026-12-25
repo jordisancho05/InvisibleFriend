@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from email import policy
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
 from email.utils import getaddresses
 from typing import Any
 
@@ -207,19 +207,19 @@ class ReplyService:
         rows = []
         for meta, content in _items(data):
             uid = _UID.search(meta)
-            headers = _parse(content)
-            number = number_in(str(headers.get("Subject", "")), code)
-            automatic = str(headers.get("Auto-Submitted", "no")).strip().lower() != "no"
+            number = number_in(_subject(content), code)
+            headers = email.message_from_bytes(content)
+            automatic = [value.lower() for value in _values(headers, "Auto-Submitted")]
             # Our own emails are there too, and so are "I am on holiday" answers.
-            if uid is None or number is None or automatic or headers.get(WISHES_HEADER):
+            if uid is None or number is None or set(automatic) - {"no"}:
                 continue
-            if self._is_ours(headers):
+            if any(_values(headers, WISHES_HEADER)) or self._is_ours(headers):
                 continue
-            id_ = str(headers.get("Message-ID", "")).strip() or f"{code}-{uid[1].decode()}"
+            id_ = next(iter(_values(headers, "Message-ID")), "") or f"{code}-{uid[1].decode()}"
             rows.append((uid[1], id_, number))
         return rows
 
-    def _is_ours(self, headers: EmailMessage) -> bool:
+    def _is_ours(self, headers: Message) -> bool:
         """
         Whether the organiser wrote it to somebody ("Thanks, noted!").
 
@@ -228,14 +228,20 @@ class ReplyService:
         """
 
         def addresses(*names: str) -> set[str]:
-            values = [str(value) for name in names for value in headers.get_all(name, [])]
+            values = [value for name in names for value in _values(headers, name)]
             return {address.casefold() for _, address in getaddresses(values)}
 
         own = self.address.strip().casefold()
         return own in addresses("From") and own not in addresses("To", "Cc")
 
     def _read(self, mailbox: imaplib.IMAP4_SSL, uid: bytes, id_: str) -> Reply:
-        """Download one reply, without marking it as read."""
+        """
+        Download one reply, without marking it as read.
+
+        People's mail is written by all sorts of programs. One message that cannot be
+        understood does not take the other replies with it: it comes back as one whose
+        contents have to be looked at in the mailbox, like those that only bring files.
+        """
         data = self._command(
             mailbox.uid(
                 "FETCH", uid.decode("ascii"), f"(UID INTERNALDATE BODY.PEEK[]<0.{MAX_BYTES}>)"
@@ -243,13 +249,13 @@ class ReplyService:
         )
         for meta, content in _items(data):
             arrived = imaplib.Internaldate2tuple(meta)
-            message = _parse(content)
-            return Reply(
-                id_,
-                datetime(*arrived[:6]) if arrived else datetime.now().replace(microsecond=0),
-                reply_text(message),
-                has_files(message),
-            )
+            when = datetime(*arrived[:6]) if arrived else datetime.now().replace(microsecond=0)
+            try:
+                message = _parse(content)
+                return Reply(id_, when, reply_text(message), has_files(message))
+            except Exception as e:  # noqa: BLE001 - whatever the message has made it stumble on
+                logger.warning("One reply could not be understood (%s)", type(e).__name__)
+                return Reply(id_, when, "", files=True)
         raise EmailError("The mail server did not return a message it had listed")
 
 
@@ -264,3 +270,20 @@ def _items(data: list[Any]) -> Iterator[tuple[bytes, bytes]]:
 def _parse(content: bytes) -> EmailMessage:
     # policy.default builds EmailMessage objects, with decoded headers and contents.
     return email.message_from_bytes(content, policy=policy.default)
+
+
+def _subject(content: bytes) -> str:
+    """The subject, decoded; as it came if it is too badly written for that."""
+    try:
+        return str(_parse(content).get("Subject", ""))
+    except Exception:  # noqa: BLE001 - the parser fails in many ways on a broken header
+        return " ".join(_values(email.message_from_bytes(content), "Subject"))
+
+
+def _values(headers: Message, name: str) -> list[str]:
+    """
+    What a header says, as it was written: nothing to interpret, so nothing can go wrong.
+
+    policy.default does interpret it, and fails on some that are badly written ('From: "').
+    """
+    return [" ".join(str(value).split()) for value in headers.get_all(name, [])]

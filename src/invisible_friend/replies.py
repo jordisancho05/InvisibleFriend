@@ -122,10 +122,16 @@ class _HtmlText(HTMLParser):
             self.pieces.append(re.sub(r"\s+", " ", data))
 
 
+# Outlook's "<![if !mso]>" marks and the like. The parser fails on the ones it does not
+# know. The end of a comment ("<![endif]-->") is left alone: without it, everything after
+# would be part of the comment.
+_MARKS = re.compile(r"<!\[[^<>]*(?<!--)>")
+
+
 def html_to_text(html: str) -> str:
     """The text a person reads in an HTML message, leaving out quoted messages."""
     parser = _HtmlText()
-    parser.feed(html)
+    parser.feed(_MARKS.sub("", html))
     parser.close()
     return "".join(parser.pieces)
 
@@ -140,7 +146,7 @@ def reply_text(message: EmailMessage) -> str:
             and not part.get_filename()
             and part.get_content_disposition() != "attachment"
         ]
-        text = clean_reply("\n".join(parts))
+        text = clean_reply(_whole_characters("\n".join(parts)))
         if text:
             return text
     return ""
@@ -161,6 +167,11 @@ def _content(part: EmailMessage) -> str:
     except (LookupError, ValueError, KeyError):
         payload = part.get_payload(decode=True)
         return payload.decode("utf-8", "replace") if isinstance(payload, bytes) else ""
+
+
+def _whole_characters(text: str) -> str:
+    """The same text with a mark where half a character came: it could not be saved or sent."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def clean_reply(text: str) -> str:
@@ -244,8 +255,22 @@ def _openings() -> tuple[str, ...]:
     )
 
 
-# "Me gusta el té": the one gift that, without its accent, is a word that says nothing.
-_TEA = re.compile(r"\bté\b", re.IGNORECASE)
+# Gifts written like a word that says nothing: "té", also without its accent after an
+# article ("me gusta el te"), and "un puf", which alone is only a sigh.
+_GIFT = re.compile(r"\bté\b|\b(?:un|el|del)\s+(?:te|puf)\b", re.IGNORECASE)
+
+# A picture can be the whole answer: headphones, a book, a cup of coffee...
+_EMOJI = re.compile("[\u2300-\u23ff\u2600-\u27bf\U0001f1e6-\U0001faff]")
+# ...but not a thumb up, a face, a heart or Christmas decorations (nor what only changes
+# another one: skin tones, the signs of man and woman).
+_COURTESY_EMOJI = re.compile(
+    "[\u2603\u2640\u2642\u2705\u2713\u2714\u2728\u2744\u2763\u2764\u26c4"
+    "\U0001f381\U0001f384\U0001f385\U0001f389\U0001f38a\U0001f3fb-\U0001f3ff"
+    "\U0001f44b-\U0001f44d\U0001f44f\U0001f493-\U0001f49f\U0001f4aa\U0001f5a4"
+    "\U0001f600-\U0001f644\U0001f646-\U0001f64f\U0001f90d\U0001f90e\U0001f910-\U0001f917"
+    "\U0001f919-\U0001f91e\U0001f920-\U0001f92f\U0001f932\U0001f937\U0001f970-\U0001f97a"
+    "\U0001f9e1\U0001fae0-\U0001fae8\U0001faf6]"
+)
 
 
 def plain_words(text: str) -> str:
@@ -283,13 +308,24 @@ def _courtesies() -> frozenset[str]:
 
 
 @cache
-def _filler_words() -> frozenset[str]:
-    """Words that say nothing about a gift on their own ("hello", "well", "for me")."""
+def _word_list(key: str) -> frozenset[str]:
+    """The words of a list of the catalogues, in every language."""
     return frozenset(
-        word
-        for code in available_languages()
-        for word in Catalog(code).text("wishes.words_filler").split()
+        word for code in available_languages() for word in Catalog(code).text(key).split()
     )
+
+
+def _is_courtesy(words: str, own: set[str]) -> bool:
+    """Whether a message only greets, thanks or says "got it"; `own` is the writer's name."""
+    return words in _courtesies() or all(
+        word in own or word in _word_list("wishes.words_courtesy") or _is_letter(word)
+        for word in words.split()
+    )
+
+
+def _is_letter(word: str) -> bool:
+    """A lone letter says nothing: an initial, "y", "a"... In Japanese or Chinese it may."""
+    return len(word) == 1 and word.isascii() and word.isalpha()
 
 
 def classify(text: str, name: str = "") -> str:
@@ -301,16 +337,20 @@ def classify(text: str, name: str = "") -> str:
         name: Who wrote it: a signature is not an idea
 
     Returns:
-        "ideas" when it mentions anything at all, "unsure" when it only says that they
-        do not know, and "nothing" when it is empty or just courtesy ("ok, thanks")
+        "ideas" when it mentions anything at all; "unsure" when it does not say what they
+        would like, be it a doubt ("no idea") or words that depend on what they wrote
+        before ("not that one"); and "nothing" when it is empty or only courtesy ("ok,
+        thanks"), the one kind that nobody needs to read
     """
-    if _TEA.search(unicodedata.normalize("NFC", text)):
+    if _GIFT.search(unicodedata.normalize("NFC", text)):
         return "ideas"
-    words = plain_words(text)
-    if words in _courtesies():
+    words, own = plain_words(text), set(plain_words(name).split())
+    rest, doubts = _unsure_pattern().subn(" ", words)
+    if not doubts and _EMOJI.search(_COURTESY_EMOJI.sub("", text)):
+        return "ideas"
+    if _is_courtesy(words, own):
         return "nothing"
-    rest, unsure = _unsure_pattern().subn(" ", words)
-    ignored = _filler_words() | set(plain_words(name).split())
-    if any(word not in ignored and len(word) > 1 for word in rest.split()):
+    ignored = _word_list("wishes.words_filler") | own
+    if any(word not in ignored and not _is_letter(word) for word in rest.split()):
         return "ideas"
-    return "unsure" if unsure else "nothing"
+    return "unsure"

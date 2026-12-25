@@ -398,7 +398,7 @@
     "dialog_nothing": "They have not replied yet.",
     "dialog_message": "{month:02d}-{day:02d} {hour:02d}:{minute:02d}",
     "dialog_only_files": "(No text)",
-    "dialog_files": "They sent photos or files, and the app does not pass them on. Look at them in your mailbox and describe them below.",
+    "dialog_files": "They sent photos, files or something the app cannot read, and that is not passed on. Look at it in your mailbox and describe it below.",
     "dialog_reads": "What whoever gives to them will read",
     "dialog_note": "You can correct it if something is wrong. Left empty, it counts as if they had said nothing.",
     "restore": "Back to what they wrote",
@@ -413,9 +413,12 @@
     "error_locked": "The draw has already been sent: the ideas cannot be changed.",
     "error_not_asked": "Ask for ideas first: nobody has been asked yet.",
     "error_mailbox": "Your account does not let other apps read its mail (IMAP). In a work or school account, its administrator has to turn it on.",
+    "error_unreadable": "The file with the ideas cannot be read right now: another program (an antivirus, a backup) may be using it. Nothing has been deleted. Wait a moment and try again.",
+    "error_damaged": "The file with the ideas is damaged and the app cannot read them. Ask for them again in Ideas, or turn that step off there to send the draw without them.",
     "error_read": "The replies could not be read: {error}",
     "phrases_unsure": "i don t know|i dont know|don t know|dont know|do not know|dunno|idk|no idea|no clue|not sure|unsure|i m not sure|haven t decided|have not decided|havent decided|haven t thought|have not thought|can t think of anything|cannot think of anything|cant think of anything|can t decide|cannot decide|cant decide|no preference|don t mind|dont mind|do not mind|don t care|dont care|anything|whatever|surprise me|a surprise|surprise|up to you|you choose|your choice|nothing|no preferences|nothing in mind|nothing comes to mind|undecided|anything is fine|not a clue|haven t a clue|i m easy",
     "phrases_courtesy": "got it|got it thanks|noted|noted thanks|will do|will do thanks|sounds good|sounds good thanks",
+    "words_courtesy": "hi hello hey dear thanks thank you very much many cheers regards kind best love hugs kisses ok okay great perfect good morning afternoon evening noted received merry happy christmas holidays haha hahaha",
     "words_filler": "hi hello hey dear thanks thank you very much many cheers regards kind best love ok okay great perfect good morning afternoon evening yes no well so oh hmm haha hahaha i im am is are be been it its the an and or but of to for from with in on at me my myself we us they them their this that these those there here what which who whoever want wants would like liked likes really honestly sorry have has had having get gets getting got give gives gift gifts present presents ask asking idea ideas any some something thing things particular special specific mind right now moment today yet still just please think thinking thought about will can could do does did not don doesn say tell know let later soon everything fine all secret santa draw email mail message reply christmas as if when then either only too also maybe perhaps up go going send write sure hard difficult question"
   }
 }

@@ -82,10 +82,12 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   same app password), looks read-only into the folder with all the mail (or the inbox) and the spam,
   and returns `(number, Reply)` for each new message whose subject has the request's code, oldest
   first. It leaves out our own emails and automatic answers, and marks nothing as read (`BODY.PEEK`).
-  An account with IMAP off raises `MailboxRefusedError`.
+  An account with IMAP off raises `MailboxRefusedError`. Headers are taken as written (only the
+  subject is decoded), and a message that cannot be understood comes back empty with `files=True`.
 - `replies.py` — pure text: `reply_text(message)` (plain or HTML) through `clean_reply()`, which drops
   the quoted original, the "wrote:" line and the signature; `classify(text, name)` → `ideas`,
-  `unsure` or `nothing` (an "ok, thanks"), with the phrases of the catalogues' `wishes` section in
+  `unsure` (also "no, not that", kept because it changes what came before) or `nothing` (an "ok,
+  thanks"), with the phrases of the catalogues' `wishes` section in
   every language; `reference(code, number)` / `number_in(subject, code)`.
 - `wishes.py` — `WishStore(path, clock)`, one JSON per event: `current(gift)` is the `WishRound` of the
   coming exchange (last year's does not count), `ensure()` numbers people, `note_sent()`,
@@ -93,6 +95,8 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   is what the giver reads: every message in order, or the organiser's `Correction` plus what came
   after it. `wishes_for_draw(data, paths, clock)` → name → `Wish`, or `None` (switch off, or nobody
   asked): the emails then say nothing about ideas. `tally()` counts; `prune_wishes()` after a year.
+  A file in use raises `WishesUnreadableError` and a damaged one `WishesDamagedError`, everywhere but
+  in `ensure()`: asking again puts the damaged one aside (`<id>.broken-<date>.json`) and starts over.
 - `templates/email_template.py` — `subject(lang)`, `render_body(name, assigned, gift, lang, wish)`,
   `exchange_date(gift, lang)`, `budget(gift, lang)` (minimum alone, single amount or range),
   `test_subject(lang)` / `render_test_body(name, lang)`, `wishes_subject()` /
@@ -123,7 +127,7 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   `invisible_friend.log` in the app log folder (0700), both at INFO or DEBUG. Importing configures nothing.
 - `utils/file_handler.py` — `save_json` / `load_json` / `save_assignments` (UTF-8,
   `ensure_ascii=False`) and `write_text_atomically(path, text)` (owner-only temp file + `os.replace`,
-  tried again `REPLACE_ATTEMPTS` times while another program holds the file).
+  tried again `REPLACE_ATTEMPTS` times, like reading, while another program holds the file).
 
 ## Entry points
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)` wires `Config` → `PairValidator`

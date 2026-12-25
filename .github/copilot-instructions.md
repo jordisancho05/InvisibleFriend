@@ -66,7 +66,7 @@ ruff check . ; mypy src           # lint + types
   `Wish`, `ConfigData`,
   `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` + `ConfigError` / `EmailError` / `ValidationError` /
-  `AssignmentError` and their subclasses, `AlreadySentError`.
+  `AssignmentError` and their subclasses, `AlreadySentError`, `WishesUnreadableError`.
 - `validators.py` — `PairValidator`: symmetric restrictions, `validate_cycle()` (wrap-around too),
   `avoiding()` (a stricter copy, for earlier draws).
 - `services/secret_santa.py` — shuffle + cycle up to `max_attempts`, then a bounded systematic
@@ -77,10 +77,12 @@ ruff check . ; mypy src           # lint + types
   `send_test_emails()`, `send_wish_requests()` (progress, `on_delivery`, `on_session`),
   `check_login()`; opening the
   session raises `ServerUnreachableError` / `LoginRejectedError`.
-- `services/reply_service.py` — `ReplyService.fetch()`: the replies to a request for ideas, over IMAP.
+- `services/reply_service.py` — `ReplyService.fetch()`: the replies to a request for ideas, over IMAP;
+  one that cannot be understood never stops the rest.
 - `replies.py` — what a reply really says, and `classify()`: ideas, "I don't know" or nothing.
 - `wishes.py` — `WishStore` (`wishes/<id>.json`: who was asked, replies, corrections),
-  `wishes_for_draw()` (`None` = the emails say nothing about ideas), `prune_wishes()`.
+  `wishes_for_draw()` (`None` = the emails say nothing about ideas), `prune_wishes()`. A file that
+  cannot be read is an error, never "nobody was asked".
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
 - `people_list.py` — `read_people()`: the people in a pasted text, and what is wrong with the rest;
   it never guesses a pairing and never logs the text.

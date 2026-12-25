@@ -46,6 +46,15 @@ UNSURE = [
     "Haven't decided yet, thanks",
     "Surprise me!",
     "I really can't think of anything right now",
+    # They say nothing alone, but they change what was asked for before.
+    "No, eso no",
+    "Ya no",
+    "Eso no, gracias",
+    "Al final no",
+    "No, thanks, not that",
+    # An emoji does not solve a doubt.
+    "Ni idea 🐒",
+    "No sé 🤷\u200d♂️",
 ]
 IDEAS = [
     "Una bufanda",
@@ -62,8 +71,29 @@ IDEAS = [
     "una sorpresa de chocolate",
     "Whatever colour, a scarf",
     "a book please",
+    # Very short, or without words.
+    "Un puf",
+    "Me gusta el te",
+    "🎧",
+    "Quiero 📚, gracias",
+    "Vale ☕",
+    "🇯🇵",
+    "茶",
 ]
-NOTHING = ["", "ok", "Vale, gracias", "Gracias!", "Recibido", "Ok thanks", "👍", "Un abrazo. Alice"]
+NOTHING = [
+    "",
+    "ok",
+    "Vale, gracias",
+    "Gracias!",
+    "Recibido",
+    "Ok thanks",
+    "👍",
+    "👍🏽",
+    "Gracias ❤️😊🎄",
+    "Un abrazo. Alice",
+    "Muchas gracias y feliz Navidad, A.",
+    "...",
+]
 
 
 @pytest.mark.parametrize("text", UNSURE)
@@ -184,3 +214,17 @@ def test_an_unknown_charset_does_not_lose_the_reply() -> None:
     message.set_payload("Una bufanda")
 
     assert reply_text(message) == "Una bufanda"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>Un libro</p><![ x ]>",
+        "<![if !mso]><p>Un libro</p><![endif]>",
+        "<!--[if mso]><p>Para Outlook</p><![endif]--><p>Un libro</p>",
+        "<!--[if !mso]><!--><p>Un libro</p><!--<![endif]-->",
+    ],
+)
+def test_the_marks_outlook_leaves_are_not_text(html: str) -> None:
+    """The parser fails on some; and the end of a comment has to stay where it is."""
+    assert html_to_text(html).strip() == "Un libro"

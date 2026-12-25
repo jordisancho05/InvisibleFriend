@@ -13,15 +13,20 @@ from datetime import datetime
 
 from invisible_friend.exceptions import (
     EmailError,
+    InvisibleFriendError,
     LoginRejectedError,
     MailboxRefusedError,
     ServerUnreachableError,
+    WishesUnreadableError,
 )
 from invisible_friend.gui.controller import BatchResult, GuiController, InputError
 from invisible_friend.history import Delivery
 from invisible_friend.models import Wish
 from invisible_friend.services.reply_service import ReplyService, imap_server
+from invisible_friend.utils.logger import get_logger
 from invisible_friend.wishes import Answers, WishRound, tally
+
+logger = get_logger(__name__)
 
 # How much of somebody's words fits in the list; the dialog shows them whole.
 EXCERPT = 90
@@ -42,7 +47,11 @@ class WishRow:
 
 
 class WishDesk:
-    """The actions of the Ideas view, on the controller's open event."""
+    """
+    The actions of the Ideas view, on the controller's open event.
+
+    Whatever looks at the ideas raises WishesUnreadableError while they cannot be read.
+    """
 
     def __init__(self, controller: GuiController) -> None:
         """
@@ -65,7 +74,10 @@ class WishDesk:
 
     def rows(self) -> list[WishRow]:
         """Everyone taking part, in the participants' order."""
-        found = self.current()
+        return self.rows_of(self.current())
+
+    def rows_of(self, found: WishRound | None) -> list[WishRow]:
+        """The same with a request already at hand; None is that nobody was asked."""
         rows = []
         for person in self.controller.data.event.players:
             answers = (found.people.get(person.name) if found else None) or Answers(0)
@@ -112,8 +124,12 @@ class WishDesk:
 
     def to_read(self) -> bool:
         """Whether there can be replies the draw should wait for."""
-        event = self.controller.data.event
-        return event.ask_wishes and self.current() is not None and not self.locked()
+        if not self.controller.data.event.ask_wishes or self.locked():
+            return False
+        try:
+            return self.current() is not None
+        except WishesUnreadableError:
+            return True  # trying to read them will say what is wrong
 
     # -- emails --------------------------------------------------------------
 
@@ -164,11 +180,12 @@ class WishDesk:
             on_session=lambda: requests.append(store.ensure(gift, emails)),
         )
         when = control._clock().replace(microsecond=0)
-        store.note_sent(
-            gift,
-            {name: Delivery(emails[name], ok, when) for name, ok in outcomes.items()},
-            reminder,
-        )
+        deliveries = {name: Delivery(emails[name], ok, when) for name, ok in outcomes.items()}
+        try:
+            store.note_sent(gift, deliveries, reminder)
+        except InvisibleFriendError:
+            # The emails did go out, and the codes in them are already saved.
+            logger.warning("Could not note how the emails that ask for ideas went")
         return BatchResult(
             sent, sorted((name for name, ok in outcomes.items() if not ok), key=str.casefold)
         )

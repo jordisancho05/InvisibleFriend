@@ -1,15 +1,25 @@
 """Tests for the store of what people would like, one file per event."""
 
 import json
+import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from invisible_friend.exceptions import (
+    InvisibleFriendError,
+    WishesDamagedError,
+    WishesUnreadableError,
+)
 from invisible_friend.history import Delivery
 from invisible_friend.models import ConfigData, EventData, GiftDetails, Person, Wish
 from invisible_friend.paths import app_paths
 from invisible_friend.replies import Reply, number_in
+from invisible_friend.utils import file_handler
+from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.wishes import WishStore, prune_wishes, tally, wishes_for_draw
 
 GIFT = GiftDetails(24, 12)
@@ -117,6 +127,14 @@ def test_an_idea_after_a_doubt_counts(store: WishStore) -> None:
     assert _wish(store, "Alice") == Wish("ideas", ("No sé", "Vale, un libro de cocina"))
 
 
+@pytest.mark.parametrize("second", ["No, eso no", "Ya no", "Eso no, gracias", "Al final no"])
+def test_taking_an_idea_back_is_read_too(store: WishStore, second: str) -> None:
+    """Without the second message, whoever gives would buy the scarf nobody wants."""
+    _answer(store, "Alice", "Una bufanda", second)
+
+    assert _wish(store, "Alice") == Wish("ideas", ("Una bufanda", second))
+
+
 def test_a_correction_replaces_what_was_there_and_later_replies_are_added(
     store: WishStore,
 ) -> None:
@@ -208,17 +226,73 @@ def test_the_last_email_is_the_one_to_the_current_address(store: WishStore) -> N
     assert bob is not None and bob.when == NOW
 
 
-@pytest.mark.parametrize("content", ["not json", "[]", '{"code": "X"}', '{"people": {"A": 1}}'])
-def test_a_damaged_file_is_as_good_as_none(tmp_path: Path, content: str) -> None:
-    """It must never stop the draw; asking again writes a good one."""
-    path = tmp_path / "navidad.json"
-    path.write_text(content, encoding="utf-8")
-    store = WishStore(path, Clock())
+DAMAGED = ["", "not json", "[]", '{"code": "X"}', '{"people": {"A": 1}}']
 
-    assert store.current(GIFT) is None
-    store.rename("Alice", "Alicia")
-    store.remove("Alice")
+
+@pytest.mark.parametrize("content", DAMAGED)
+def test_a_damaged_file_is_said_and_only_asking_again_replaces_it(
+    store: WishStore, content: str
+) -> None:
+    """Taking it for "nobody was asked" would send the draw without anybody's ideas."""
+    store.path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(WishesDamagedError):
+        store.current(GIFT)
+    with pytest.raises(WishesDamagedError):
+        store.correct(GIFT, "Alice", "Un libro")
+    store.rename("Alice", "Alicia")  # the list of participants does not depend on it
+    store.remove("Bob")
+    assert store.path.read_text(encoding="utf-8") == content
+
     assert store.ensure(GIFT, ["Alice"]).people["Alice"].number == 1
+    assert store.current(GIFT) is not None
+    broken = store.path.with_name("navidad.broken-2026-12-07_10-00-00.json")
+    assert broken.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        lambda store: store.current(GIFT),
+        lambda store: store.ensure(GIFT, ["Charlie"]),
+        lambda store: store.note_sent(GIFT, {"Alice": _sent("Alice")}),
+        lambda store: store.add_replies(GIFT, [(1, Reply("x", NOW, "Un reloj"))]),
+        lambda store: store.correct(GIFT, "Bob", "Un libro"),
+        lambda store: store.rename("Alice", "Alicia"),
+        lambda store: store.remove("Alice"),
+    ],
+    ids=["look", "ask", "sent", "replies", "correct", "rename", "remove"],
+)
+def test_a_file_in_use_never_loses_the_ideas(
+    store: WishStore, action: Callable[[WishStore], object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An antivirus has it for a moment: an error, and everything as it was."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    _answer(store, "Alice", "Una bufanda")
+    before = store.path.read_bytes()
+
+    with (
+        patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")),
+        pytest.raises(WishesUnreadableError) as excinfo,
+    ):
+        action(store)
+
+    assert not isinstance(excinfo.value, WishesDamagedError)
+    assert store.path.read_bytes() == before
+    assert list(store.path.parent.iterdir()) == [store.path]
+
+
+def test_deleting_the_event_forgets_the_damaged_files_too(store: WishStore) -> None:
+    """They may hold people's words; those of another event stay."""
+    other = store.path.with_name("navidad-2.json")
+    other.write_text("{}", encoding="utf-8")
+    store.path.write_text("not json", encoding="utf-8")
+    store.ensure(GIFT, ["Alice"])
+    assert len(list(store.path.parent.iterdir())) == 3
+
+    store.delete()
+
+    assert list(store.path.parent.iterdir()) == [other]
 
 
 def test_everything_survives_closing_the_app(store: WishStore, clock: Clock) -> None:
@@ -253,6 +327,17 @@ def test_the_draw_gets_the_ideas_of_who_takes_part(clock: Clock) -> None:
     assert wishes_for_draw(_data(ask=False), app_paths(), clock) is None, "the step is off"
 
 
+def test_no_draw_goes_out_as_if_nobody_had_asked_for_anything(clock: Clock) -> None:
+    """With the step off the ideas do not matter, and neither does their file."""
+    path = app_paths().wishes_file("navidad")
+    WishStore(path, clock).ensure(GIFT, ["Alice"])
+    path.write_text("not json", encoding="utf-8")
+
+    with pytest.raises(WishesDamagedError):
+        wishes_for_draw(_data(), app_paths(), clock)
+    assert wishes_for_draw(_data(ask=False), app_paths(), clock) is None
+
+
 def test_the_tally_only_counts() -> None:
     """All that a log or a notice may say."""
     wishes = [Wish("ideas", ("Té",)), Wish("ideas", ("Un libro",)), Wish("unsure"), Wish("none")]
@@ -281,3 +366,24 @@ def test_ideas_are_forgotten_after_a_year(store: WishStore, clock: Clock) -> Non
     assert not old.path.exists()
     assert recent.path.is_file()
     assert notes.is_file()
+
+
+def test_damaged_ideas_are_forgotten_after_a_year_too(clock: Clock) -> None:
+    """Going by their last change; what cannot be read never stops the app from starting."""
+    paths = app_paths()
+    store = WishStore(paths.wishes_file("navidad"), clock)
+    store.ensure(GIFT, ["Alice"])
+    old = paths.wishes_file("reyes.broken-2025-12-01_10-00-00")
+    recent = paths.wishes_file("reyes")
+    for path, when in ((old, datetime(2025, 12, 1)), (recent, datetime(2026, 1, 20))):
+        path.write_text("not json", encoding="utf-8")
+        os.utime(path, (when.timestamp(), when.timestamp()))
+
+    prune_wishes(paths, clock)
+
+    assert sorted(store.path.parent.iterdir()) == sorted([store.path, recent])
+
+    clock.now = datetime(2028, 1, 1)
+    with patch.object(FileHandler, "load_json", side_effect=InvisibleFriendError("in use")):
+        prune_wishes(paths, clock)
+    assert store.path.is_file()

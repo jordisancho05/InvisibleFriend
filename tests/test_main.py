@@ -478,6 +478,20 @@ def test_the_ideas_go_out_from_the_command_line_too(
     assert "bufanda" not in caplog.text
 
 
+def test_nothing_is_sent_with_the_ideas_unreadable(environment: Path) -> None:
+    """The same as in the window: no draw goes out as if nobody had asked for anything."""
+    environment.write_text("ask_wishes: true\n" + MINIMAL_YAML, encoding="utf-8")
+    path = app_paths().wishes_file("navidad")
+    WishStore(path).correct(GiftDetails(), "Bob", "Una bufanda")
+    path.write_text("not json", encoding="utf-8")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        assert _run(environment, "--send") == 1
+
+    mock_smtp.return_value.__enter__.return_value.sendmail.assert_not_called()
+    assert DrawHistory(app_paths().event_history_dir("navidad")).records() == []
+
+
 def test_with_nobody_asked_the_emails_say_nothing_about_ideas(
     environment: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

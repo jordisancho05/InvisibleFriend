@@ -59,3 +59,15 @@ class AlreadySentError(InvisibleFriendError):
     """This exchange's draw already went out: a second one would contradict it."""
 
     pass
+
+
+class WishesUnreadableError(InvisibleFriendError):
+    """The file with the gift ideas is there but cannot be read: maybe only for now."""
+
+    pass
+
+
+class WishesDamagedError(WishesUnreadableError):
+    """The file with the gift ideas can be read, but what it says makes no sense."""
+
+    pass
