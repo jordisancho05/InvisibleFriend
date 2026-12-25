@@ -12,13 +12,13 @@ files whose name this module would write are ever read, rewritten or deleted.
 
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from invisible_friend.exceptions import InvisibleFriendError, ValidationError
-from invisible_friend.models import ConfigData, GiftDetails, Person
+from invisible_friend.models import ConfigData, GiftDetails, Person, Wish
 from invisible_friend.paths import AppPaths
 from invisible_friend.services.secret_santa import draws_to_avoid
 from invisible_friend.utils.file_handler import FileHandler
@@ -52,6 +52,8 @@ class DrawRecord:
     failed: int
     deliveries: dict[str, Delivery] = field(default_factory=dict)
     gift: GiftDetails | None = None
+    # What each person had asked for, as their giver read it; None when nobody was asked.
+    wishes: dict[str, Wish] | None = None
 
     def exchange(self) -> date:
         """The day the gifts of this draw were (or will be) exchanged."""
@@ -150,6 +152,7 @@ class DrawHistory:
         failed: int = 0,
         deliveries: Mapping[str, Delivery] | None = None,
         gift: GiftDetails | None = None,
+        wishes: Mapping[str, Wish] | None = None,
     ) -> DrawRecord:
         """
         Record a draw that is being sent.
@@ -165,6 +168,7 @@ class DrawHistory:
             language: Language the emails were written in
             deliveries: How each giver's email went
             gift: The gift details the emails carried
+            wishes: What each person would like, as the emails say it
 
         Returns:
             The record; an earlier one is never overwritten
@@ -186,6 +190,7 @@ class DrawHistory:
             failed=failed,
             deliveries=dict(deliveries or {}),
             gift=gift,
+            wishes=None if wishes is None else dict(wishes),
         )
         self._write(record)
         return record
@@ -205,16 +210,7 @@ class DrawHistory:
         # Someone with no attempt on record counts as neither sent nor failed.
         attempts = [deliveries[name] for name in record.assignments if name in deliveries]
         sent = sum(1 for attempt in attempts if attempt.delivered)
-        updated = DrawRecord(
-            path=record.path,
-            created=record.created,
-            assignments=record.assignments,
-            language=record.language,
-            sent=sent,
-            failed=len(attempts) - sent,
-            deliveries=deliveries,
-            gift=record.gift,
-        )
+        updated = replace(record, sent=sent, failed=len(attempts) - sent, deliveries=deliveries)
         self._write(updated)
         return updated
 
@@ -317,6 +313,10 @@ class DrawHistory:
 
     @staticmethod
     def _write(record: DrawRecord) -> None:
+        wishes = {
+            name: {"state": wish.state, "texts": list(wish.texts)}
+            for name, wish in (record.wishes or {}).items()
+        }
         FileHandler.save_json(
             record.path,
             {
@@ -334,6 +334,7 @@ class DrawHistory:
                     for name, delivery in record.deliveries.items()
                 },
                 "gift": asdict(record.gift) if record.gift is not None else None,
+                **({} if record.wishes is None else {"wishes": wishes}),
             },
         )
 
@@ -362,6 +363,17 @@ class DrawHistory:
             except (TypeError, ValidationError):
                 gift = None  # unreadable details: a resend falls back to the current ones
 
+        wishes = None
+        if isinstance(data.get("wishes"), dict):
+            wishes = {
+                str(name): Wish(
+                    str(entry.get("state", "none")),
+                    tuple(str(text) for text in entry.get("texts", ())),
+                )
+                for name, entry in data["wishes"].items()
+                if isinstance(entry, dict)
+            }
+
         return DrawRecord(
             path=path,
             created=created,
@@ -371,4 +383,5 @@ class DrawHistory:
             failed=int(data.get("failed", 0)),
             deliveries=deliveries,
             gift=gift,
+            wishes=wishes,
         )

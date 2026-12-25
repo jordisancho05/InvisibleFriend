@@ -14,6 +14,7 @@ share the same settings.
 ✅ **Restrictions** - Forbidden pairs, both ways (couples, siblings...); if a valid draw exists, it is found
 ✅ **No repeats from past draws** - Whoever drew whom last time does not meet again in the next draw, either way; can be turned off per event
 ✅ **Gift details** - Exchange date and budget (minimum, optional maximum) in every email
+✅ **Gift ideas by email** - Optional: ask everyone what they would like, the app reads the replies and whoever gives to each person sees them in the draw email
 ✅ **Spanish or English** - The window and the emails, Spanish by default
 ✅ **Test before sending** - A test draw that sends nothing, an email preview, and a test email to everyone or to the people you pick
 ✅ **History** - Every real draw kept for at least a year: who got their email, resend to one person or to all with the *same* draw
@@ -75,13 +76,14 @@ invisible-friend-gui             # script installed by pip (no console window on
 | **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows. Shows how the last test email to each one went |
 | **Restrictions** | Pairs who must not draw each other (both ways), and the switch *Do not repeat pairs from earlier draws* |
 | **Gift** | Exchange day and month, minimum and optional maximum budget, with a preview of the email lines |
+| **Ideas** | Optional, with a switch per event: ask everyone by email what they would like, send a reminder, read the replies, and check or correct them before the draw |
 | **Sender** | The Gmail account and its app password; *Check account* signs in without sending anything |
-| **Draw** | Five steps, each saying what it still needs: participants, sender, test draw (sends nothing; result behind a warning, email preview), test email (to everyone or to the people you tick) and the real send |
+| **Draw** | Five steps, each saying what it still needs: participants, sender, test draw (sends nothing; result behind a warning, email preview), test email (to everyone or to the people you tick) and the real send. With *Ideas* on there is one more, before the real send |
 | **History** | Draws really sent: each person's delivery status, resend to one person or to everyone with the **same** Secret Santa, result behind a warning. Records older than a year delete themselves, except the ones the next draw still has to avoid |
 | **Settings** | Language, the folders where your data lives, and the tour again |
 
 The chooser at the top of the menu says which event is open: Participants, Restrictions, Gift,
-Draw and History always work on that one, while the sender and the language are shared. Every
+Ideas, Draw and History always work on that one, while the sender and the language are shared. Every
 change is saved at once. A real send always makes a **new** draw (the test draw may have been
 seen) and asks for confirmation first, naming the event. If a draw was already sent for this
 exchange it warns you: a second one would give everybody a different person. It also points out two
@@ -112,6 +114,39 @@ event.
   deletes its history, and with it what the copy avoided. Someone renamed is recognised by their
   email address.
 
+### Asking for gift ideas
+
+An optional step, off by default. With it off, the draw and its emails are exactly the same as
+always. Turn it on in **Ideas**, about a week before the draw:
+
+1. **Ask for ideas** emails everyone the question. They just reply, in their own words: several
+   things, links, sizes, or what they do *not* want.
+2. **Reminder** is a second email, only if you want it. The people who have not answered are already
+   ticked. Both emails can be sent again to whoever did not get them.
+3. **Read replies** fetches the answers and shows what each person wrote. Nothing is read by itself:
+   only when you press the button, and once more right before the real send.
+4. **Send the draw** as usual. Each email says what the person you give to has asked for.
+
+- **Changing their mind**: everything a person writes is kept in order, so *"not the scarf after all,
+  a novel instead"* reaches whoever gives to them right after the scarf.
+- **"I don't know"** is recognised in many forms (*no idea*, *surprise me*, *no lo tengo claro*...),
+  in Spanish, Catalan and English. Their words go in the email too, in case they did say something.
+- **Checking for mistakes**: *See or correct* opens one person's replies and lets you put them in
+  better words. It shows who asked for what, never who gives to whom.
+- **Nobody holds up the draw**: it can be sent with answers missing, and whoever gives to somebody who
+  did not answer is told so.
+- **After the draw the ideas are locked.** They can no longer be changed, and resending an email from
+  History repeats it with the same ideas.
+- **Photos and files are not passed on**: the app tells you who sent some, so that you can describe
+  them.
+
+The replies are matched by the code in the subject (`BCDFGH-7`), so they are recognised even from
+another address or from one that two people share, as long as nobody changes the subject. The app reads
+them over IMAP with the same app password that sends the emails (`smtp.gmail.com` →
+`imap.gmail.com`). It only looks at emails with that code, and it does not mark, move or delete
+anything. Personal Gmail accounts allow it already; in a work or school account its administrator may
+have to turn IMAP on.
+
 ---
 
 ## 📂 Where your data lives
@@ -129,6 +164,8 @@ program:
   (`history/navidad/2026-12-20_18-42-07.json`), deleted once it is more than a year old (checked
   on every start). The draws the next one has to avoid stay longer: one more year for each draw it
   looks back, two in all for a group of up to 8. Its last draw is saved as `draws/navidad.json`.
+- The gift ideas people send are in `wishes/navidad.json`, and in the history of the draw that
+  carried them. That file is deleted a year after it was started, or with its event.
 - `INVISIBLE_FRIEND_HOME=<folder>` puts everything in one folder instead (a portable install; the
   tests use it).
 - **Coming from an older version?** The first run from the project folder copies your
@@ -160,7 +197,7 @@ The Sender section writes it for you. By hand it holds:
 | Variable | Description |
 |----------|-------------|
 | `MAILSENDER` | Gmail account the emails are sent from |
-| `PASSWORD` | **App password** for that account, not the regular password |
+| `PASSWORD` | **App password** for that account, not the regular password. It also reads the replies with gift ideas |
 
 App passwords are created at
 [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) (two-step
@@ -182,6 +219,7 @@ The window writes it; `config/settings.example.yaml` documents every key:
 | `events[].participants` | List of `{name, email}`; `active: false` leaves someone out of this draw | — |
 | `events[].restrictions` | Pairs `[A, B]` that must not touch | `[]` |
 | `events[].avoid_past_draws` | `false` lets the pairs of earlier draws come out again | `true` |
+| `events[].ask_wishes` | `true` adds the step that asks everyone for gift ideas by email | `false` |
 | `events[].continues` | `id` of the event this one was copied from: its draws are avoided too | — |
 | `events[].gift.exchange_day` | Day the gifts are exchanged | `24` |
 | `events[].gift.exchange_month` | Month of the exchange, as a number | `12` |
@@ -221,6 +259,9 @@ python main.py --debug            # also record the draw itself in the log file
 and says so. To send the *same* draw again, use History in the window; `--again` is for really
 starting over. If two people share an email address, it warns you.
 
+If the event asks for gift ideas, the emails carry the ones already read in the window: the command
+line neither asks for them nor reads new replies.
+
 Only the people taking part in the event are drawn and emailed. The emails go out in the
 language set in `app.language`; the command line's own messages are English. Equivalent entry points: `python -m invisible_friend` and the `invisible-friend` script.
 
@@ -231,6 +272,8 @@ language set in `app.language`; the command line's own messages are English. Equ
 - Emails go out — and are logged and listed — in the participants' order, never in draw order.
   In draw order each person's receiver would simply be the next name.
 - The window shows a result only behind a warning and a second click.
+- The Ideas section says what each person asked for, never who gives to them. What people write does
+  not go to the log, only how many answered.
 - On macOS and Linux only your user can read the files the app writes. On Windows they are in your
   user's AppData folder.
 
@@ -283,7 +326,7 @@ pytest --cov=invisible_friend --cov-report=term-missing
 ruff check . ; ruff format --check . ; mypy src       # lint, formatting, types
 ```
 
-No test opens a socket, reads your `.env` or touches your app folders: SMTP is patched,
+No test opens a socket, reads your `.env` or touches your app folders: SMTP and IMAP are patched,
 `INVISIBLE_FRIEND_HOME` points every test at a temporary folder, and the data is fake. The window's
 tests need a display; without one they are skipped. The CI runs them on Windows, where `REQUIRE_TK=1`
 turns that skip into a failure.
@@ -298,12 +341,15 @@ turns that skip into a failure.
 | **Config** | Load and validate `settings.yaml` (its events) and the `.env`; `save_settings()` / `write_credentials()` |
 | **PairValidator** | Allowed / forbidden pairs, both ways; `avoiding()` adds those of earlier draws |
 | **SecretSantaService** | A valid single cycle that avoids earlier draws, returned in the participants' order |
-| **EmailService** | One SMTP session per batch: assignments, test emails, account check |
+| **EmailService** | One SMTP session per batch: assignments, test emails, requests for ideas, account check |
+| **ReplyService** | Reads the replies with gift ideas over IMAP, changing nothing in the mailbox |
+| **replies** | What somebody wrote in a reply (no quoted text or signature), and whether it is an idea or an "I don't know" |
+| **WishStore** | Who was asked for ideas, what they answered and the organiser's corrections, per event |
 | **EmailTemplate** | The email body, built from the language catalogues in `locales/` |
 | **i18n** | Spanish and English texts for the window and the emails |
 | **DrawHistory** | One dated record per real send and event, per-person delivery, pruned after a year (later if the next draw has to avoid it) |
 | **InvisibleFriendApp** | The command line's flow; `deliver()` sends and archives for both front ends |
-| **gui** | `controller` (all the logic, no Tk) + `app`, `dialogs`, `tour`, `widgets`, `theme` |
+| **gui** | `controller` and `wish_desk` (all the logic, no Tk) + `app`, `wish_view`, `dialogs`, `tour`, `widgets`, `theme` |
 
 All failures derive from `InvisibleFriendError` (`ConfigError`, `ValidationError`,
 `AssignmentError`, `EmailError` and their subclasses), so they can be caught at once.

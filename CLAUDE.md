@@ -8,7 +8,8 @@ Secret Santa (Amigo Invisible) organiser in **Python**, with a Tkinter window an
 one settings file. It keeps one or more **events** (Christmas, Epiphany...), each with its own
 participants (who may sit a draw out), forbidden pairs, gift details and history; generates the
 assignment as a single cycle that avoids the pairs of the event's last draws, emails each
-participant their assigned person over Gmail SMTP, and archives every real send in the event's
+participant their assigned person over Gmail SMTP (with that person's gift ideas, if the event asks
+for them by email and reads the replies over IMAP), and archives every real send in the event's
 history, kept for a year (longer if the next draw must avoid it). Packaged app under `src/invisible_friend/`; the window is
 `gui/`, the executable is built with PyInstaller.
 
@@ -21,12 +22,16 @@ history, kept for a year (longer if the next draw must avoid it). Packaged app u
 - **Sending email is opt-in.** The CLI simulates by default (`simulate=True` / `send=False`); only
   `--send` opens an SMTP connection and reads the credentials. The window sends only after a
   confirmation dialog. Never flip a default to send.
+- **The mailbox is the user's own.** Replies are read only on request (or right before a confirmed
+  send), with the folder opened read-only and `BODY.PEEK`, and only messages with the request's code
+  in the subject. Never mark, move or delete one. What people wrote never goes to the log: counts only.
 - **Nothing may reveal who gives to whom.** The draw is logged at **DEBUG only** (`--debug`); INFO
   may name the *recipient* of a message (`Email sent to Alice`), never their *receiver*. Givers are
   always processed, logged and listed in the **participants' order** (or alphabetically), never in
   draw order — in cycle order each giver's receiver is just the next name, so an ordered list of
   recipients is the whole draw. `--hide-draw` keeps the draw off the console (so it excludes
-  `--debug`); the window shows a result only behind a warning and a second click.
+  `--debug`); the window shows a result only behind a warning and a second click. The Ideas view
+  says who asked for what, never who gives to them.
 - **Language split**: code is **English** — identifiers, docstrings, comments, log messages, CLI
   output, build scripts. **Every text a person reads in the window or in an email lives in
   `src/invisible_friend/locales/<code>.json`** (`es`, the default, and `en`), read through `i18n`.
@@ -34,7 +39,7 @@ history, kept for a year (longer if the next draw must avoid it). Packaged app u
   placeholders (tested).
 - **Tests never touch the outside world**: no SMTP socket, no real `.env` or settings, no real app
   folders. The autouse fixture points `INVISIBLE_FRIEND_HOME` at a temporary folder; patch
-  `smtplib.SMTP_SSL`; fake names only. Tk tests skip themselves where Tk cannot start, except under
+  `smtplib.SMTP_SSL` and `imaplib.IMAP4_SSL` (`tests/mailbox.py` has an in-memory one); fake names only. Tk tests skip themselves where Tk cannot start, except under
   `REQUIRE_TK` (the CI's Windows job and the release), where that is a failure.
 - **Don't commit or push** unless explicitly asked.
 
@@ -42,7 +47,7 @@ history, kept for a year (longer if the next draw must avoid it). Packaged app u
 - **Python ≥3.11** (developed on 3.14) with **Tkinter** (stdlib; `python3-tk` on Linux)
 - `PyYAML` ≥6.0 — read and write `settings.yaml`
 - `python-dotenv` ≥1.0 — read the app folder's `.env`
-- stdlib `smtplib` + `ssl` — Gmail SMTP over SSL (port 465)
+- stdlib `smtplib` + `ssl` — Gmail SMTP over SSL (port 465); `imaplib` — the replies (port 993)
 - Dev: `pytest`, `pytest-cov`, `pytest-mock`, `ruff`, `mypy`, `types-PyYAML` (the `dev` extra).
 - Build: `pyinstaller` (the `build` extra), only for the executable.
 
@@ -68,7 +73,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 ## Architecture (`src/invisible_friend/`)
 - `paths.py` — `app_paths()` → `AppPaths` (config, data, log folders per OS; `INVISIBLE_FRIEND_HOME`
   overrides all) with `settings_file`, `env_file`, `history_dir` and, per event,
-  `event_history_dir(id)` (`history/<id>`) and `draw_file(id)` (`draws/<id>.json`).
+  `event_history_dir(id)` (`history/<id>`), `draw_file(id)` (`draws/<id>.json`) and
+  `wishes_file(id)` (`wishes/<id>.json`).
   `migrate_legacy_files()` copies a checkout's `config/settings.yaml` / `.env` once, never
   overwriting. Resolving creates nothing.
 - `config.py` — `Config(config_path, env_path, event)`: loads the app folder's `.env` (env vars
@@ -83,12 +89,13 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   only**), `Assignment`, `GiftDetails` (frozen: exchange day/month, `min_budget`, optional
   `max_budget`; rejects an impossible date and a maximum below the minimum), `EventData` (id,
   name, participants, restrictions, gift, `avoid_past_draws` (on by default), `continues` (id of the
-  event it was copied from); `players` = the active ones, `shared_addresses()` = players
-  with one same email), `ConfigData` (`earlier_events()` follows `continues`; events +
+  event it was copied from), `ask_wishes` (off by default); `players` = the active ones, `shared_addresses()` = players
+  with one same email), `Wish` (what somebody would like: `ideas` / `unsure` / `none` + their words),
+  `ConfigData` (`earlier_events()` follows `continues`; events +
   `active_event` + the shared language / SMTP / `max_attempts`; `participants` / `restrictions` /
   `gift` delegate to the open event), `slugify()` / `unique_id()`, `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` base + `ConfigError`, `EmailError` (with
-  `ServerUnreachableError`, `LoginRejectedError`), `ValidationError`, `AssignmentError` (with
+  `ServerUnreachableError`, `LoginRejectedError`, `MailboxRefusedError`), `ValidationError`, `AssignmentError` (with
   `ImpossibleDrawError`), `AlreadySentError`.
 - `validators.py` — `PairValidator`: restrictions as `set[frozenset[str]]` so `A-B` == `B-A`;
   `is_valid_pair()`, `validate_cycle()` (every edge, wrap-around included); `avoiding(both_ways,
@@ -102,19 +109,32 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   `ImpossibleDrawError` only when it is proven that no draw exists; `AssignmentError` with <2
   participants or when the search gives up.
 - `services/email_service.py` — `EmailService(..., gift, language)`: one SMTP session per batch
-  (`_session()`); `send_assignments()` and `send_test_emails()` share `_send_many()` and return
-  `(successful, failed)`, with optional `progress(done, total)`, `on_delivery(name, delivered)` and,
-  for a draw, `on_session()` (signed in, nothing sent yet). Only *opening* the session can fail:
+  (`_session()`); `send_assignments()` (with optional `wishes`), `send_test_emails()` and
+  `send_wish_requests()` (the request for ideas or its reminder, marked with `WISHES_HEADER`) share
+  `_send_many()` and return `(successful, failed)`, with optional `progress(done, total)`,
+  `on_delivery(name, delivered)` and, for a draw or a request, `on_session()` (signed in, nothing sent yet). Only *opening* the session can fail:
   `ServerUnreachableError` / `LoginRejectedError`, with a timeout; a bad goodbye is just logged.
   `check_login()` signs in and sends nothing. INFO names only the recipient.
+- `services/reply_service.py` — `ReplyService.fetch(code, since, known, progress)`: the replies to a
+  request, over IMAP and read-only (all the mail and the spam, `imap_server()` = `smtp.X` → `imap.X`),
+  as `(number, Reply)`; skips our own emails and automatic answers.
+- `replies.py` — text only: `reply_text()` / `clean_reply()` (without the quoted original or the
+  signature), `classify(text, name)` → `ideas` / `unsure` / `nothing` (its phrases are in the
+  catalogues' `wishes` section, every language tried), `reference()` / `number_in()` (the subject's
+  code, `BCDFGH-7`: one word per request, one number per person).
+- `wishes.py` — `WishStore(event file)`: the `WishRound` of the coming exchange, with each person's
+  `Answers` (emails sent, every reply in order, the organiser's `Correction`); `wishes_for_draw()` =
+  name → `Wish`, or `None` with the switch off or nobody asked (the emails then say nothing about
+  ideas); `tally()` = the counts; `prune_wishes()` deletes those older than a year.
 - `templates/email_template.py` — `EmailTemplate`: `subject(lang)`, `render_body(name, assigned,
-  gift, lang)`, `exchange_date()`, `budget()` (minimum alone, single amount or range),
-  `test_subject()` / `render_test_body()`. All copy comes from the catalogues.
+  gift, lang, wish)`, `exchange_date()`, `budget()` (minimum alone, single amount or range),
+  `test_subject()` / `render_test_body()`, `wishes_subject()` / `render_wishes_body()`. All copy comes
+  from the catalogues.
 - `i18n.py` — `Catalog(lang).text(key, **values)` over `locales/*.json`; falls back to English, then
   to the key. `available_languages()`, `locales_folder()` (handles PyInstaller's `_MEIPASS`).
 - `history.py` — `DrawHistory(event folder)`: one JSON per real send named
   `YYYY-MM-DD_HH-MM-SS.json`, with per-person `Delivery` (address, delivered, when) and the
-  `GiftDetails`/language used; `archive()` before the first email, `update_deliveries()` after
+  `GiftDetails`/language/ideas used; `archive()` before the first email, `update_deliveries()` after
   each one (and after a resend), `DrawRecord.undelivered()`; `current(gift)` = the draw already
   sent for the coming exchange; `previous(limit, earlier)` = the draws a new one avoids (one per
   exchange, newest first, `current` last), `previous_draws(data, paths, clock)` = those of the open
@@ -136,7 +156,9 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   create or copy, rename, delete with their history), who takes part, the switch for avoiding
   earlier draws and its note, test draw, send, test
   emails, history recipients, resend, `draw_steps()`, `current_draw()`; `window.json` keeps the tutorial
-  state and how the test emails went, by address; **no Tk**, fully tested), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
+  state and how the test emails went, by address; **no Tk**, fully tested), `wish_desk.py` (`WishDesk`:
+  ask, remind, read, correct, locked once the draw is sent; no Tk either) with `wish_view.py` (its
+  view and dialog), `app.py` (`SantaApp`: sidebar + views, worker threads reporting through a queue),
   `dialogs.py` (modal callback-driven windows), `tour.py` (guided tour), `widgets.py`
   (`FlatButton` — Labels, because `tk.Button` ignores colours on macOS — header with snow),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
@@ -158,7 +180,7 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   the project's own exceptions, chained with `raise ... from e`. Log lazily (`%s`, ruff `G`).
 - Config is validated at load time: duplicate names, malformed restrictions, non-numeric numbers,
   an unsupported `app.language`, a bad `gift` section, a non-boolean `active` or
-  `avoid_past_draws`, and bad `events` (duplicate names or ids, an id that is not a slug, a
+  `avoid_past_draws` or `ask_wishes`, and bad `events` (duplicate names or ids, an id that is not a slug, a
   `continues` that names no event or loops, unknown keys, both layouts at once, an
   unknown `--event`) all raise `ConfigError`.
 - Layering points downward only: `models`/`validators` never import a service; no service imports
@@ -169,9 +191,12 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   in changes neither the history nor the saved draw.
   Earlier draws are avoided only as far as possible: they may give way (and it is said, without
   names), the restrictions never do.
+  Asking for ideas is optional and never holds up a draw; with it off nothing changes. What people
+  wrote is passed on as they wrote it. Once the draw is sent its ideas are locked: the history keeps
+  them and a resend repeats them.
   Only the open event's **players** (`active`) are drawn and emailed; someone left out keeps their
   restrictions. Each event's history lives in `history/<id>`: the id never changes on a rename,
-  and deleting the event deletes its history and last draw.
+  and deleting the event deletes its history, its ideas and its last draw.
   Tests assert invariants over many runs, never one expected mapping.
 - Version is single-sourced in `pyproject.toml` (SemVer); changes tracked in `CHANGELOG.md`. A
   version bump merged to `master` publishes a Release with the executable.

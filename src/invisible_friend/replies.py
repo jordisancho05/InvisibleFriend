@@ -1,0 +1,316 @@
+"""Understanding the replies to the email that asks for gift ideas.
+
+Pure text work, with no mailbox and no files: what somebody actually wrote in a
+reply (without the quoted original, the "wrote:" line or the phone's signature),
+and whether it holds ideas or just says that they do not know.
+
+The phrases that mean "I don't know" live in the language catalogues, one list
+per language, and every list is tried whatever the language of the window: people
+answer in their own. A phrase nobody foresaw does no harm: the words are always
+kept, and whoever gives to that person reads them as they were written.
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from email.message import EmailMessage
+from functools import cache
+from html.parser import HTMLParser
+
+from invisible_friend.i18n import Catalog, available_languages
+
+# In the subject, one word for the whole request and a number for each person, so a
+# reply is matched to whoever got that email even if it comes from another address or
+# from a mailbox that two of them share.
+CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"  # without vowels it can never spell a word
+CODE_LENGTH = 6
+
+# Longer than any list of ideas; a pasted web page is cut here.
+MAX_LENGTH = 4000
+
+# The line a mail program puts before the quoted original: "El vie, 12 dic 2026 a las
+# 10:00, Santa (<santa@example.com>) escribió:". It can be wrapped over a few lines.
+_WROTE_START = re.compile(r"\s*(?:el|en|on|le|em|am|il|a|missatge de)\b.*\d", re.IGNORECASE)
+_WROTE_END = re.compile(
+    r"\b(?:escribió|escribio|va escriure|ha escrit|del dia .*|wrote|a écrit|escreveu|schrieb"
+    r"|ha scritto)\s*:\s*$",
+    re.IGNORECASE,
+)
+# Outlook quotes without marks, under a rule or a block of headers.
+_ORIGINAL = re.compile(
+    r"\s*(?:_{10,}|-{2,}\s*(?:mensaje original|mensaje reenviado|missatge original"
+    r"|original message|forwarded message)\s*-{2,})\s*$",
+    re.IGNORECASE,
+)
+_HEADER_FROM = re.compile(r"\s*\*?(?:de|from)\s*:", re.IGNORECASE)
+_HEADER_OTHER = re.compile(
+    r"\s*\*?(?:enviado(?: el)?|enviat|sent|fecha|date|para|per a|to|asunto|assumpte|subject)\s*:",
+    re.IGNORECASE,
+)
+_SIGNATURE = re.compile(
+    r"\s*(?:enviado desde|enviat des d|sent from|obtener outlook|obtén outlook|get outlook)\b.*",
+    re.IGNORECASE,
+)
+
+_BLOCKS = {"p", "div", "tr", "ul", "ol", "table", "h1", "h2", "h3", "h4", "h5", "h6"}
+_SKIPPED = {"head", "style", "script", "title", "blockquote"}
+
+
+@dataclass(frozen=True)
+class Reply:
+    """One answer to the email that asks for ideas."""
+
+    id: str  # the message's own id, so that no answer is ever read twice
+    when: datetime
+    text: str
+    files: bool = False
+
+
+def reference(code: str, number: int) -> str:
+    """What the subject carries to know whose answer it is: "BCDFGH-7"."""
+    return f"{code}-{number}"
+
+
+def number_in(subject: str, code: str) -> int | None:
+    """The number of the person a reply's subject belongs to, if it carries the code."""
+    match = re.search(rf"\b{re.escape(code)}-(\d{{1,6}})\b", subject, re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+class _HtmlText(HTMLParser):
+    """The visible text of an HTML reply, without what it quotes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.pieces: list[str] = []
+        self._skipping: str | None = None  # the tag whose content is being left out
+        self._depth = 0
+        self._link = ""
+        self._link_from = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._skipping:
+            self._depth += tag == self._skipping
+            return
+        values = {name: value or "" for name, value in attrs}
+        quoted = "gmail_quote" in values.get("class", "") or values.get("id") == "divRplyFwdMsg"
+        if tag in _SKIPPED or (tag == "div" and quoted):
+            self._skipping, self._depth = tag, 1
+        elif tag == "br" or tag in _BLOCKS:
+            self.pieces.append("\n")
+        elif tag == "li":
+            self.pieces.append("\n- ")
+        elif tag == "a":
+            self._link, self._link_from = values.get("href", ""), len(self.pieces)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skipping:
+            self._depth -= tag == self._skipping
+            if not self._depth:
+                self._skipping = None
+        elif tag in _BLOCKS:
+            self.pieces.append("\n")
+        elif tag == "a" and self._link.startswith("http"):
+            # "These shoes" says nothing without the address behind it.
+            if self._link not in "".join(self.pieces[self._link_from :]):
+                self.pieces.append(f" <{self._link}>")
+            self._link = ""
+
+    def handle_data(self, data: str) -> None:
+        if not self._skipping:
+            self.pieces.append(re.sub(r"\s+", " ", data))
+
+
+def html_to_text(html: str) -> str:
+    """The text a person reads in an HTML message, leaving out quoted messages."""
+    parser = _HtmlText()
+    parser.feed(html)
+    parser.close()
+    return "".join(parser.pieces)
+
+
+def reply_text(message: EmailMessage) -> str:
+    """What the sender of a reply wrote in it; empty when there is nothing but files."""
+    for kind, convert in (("text/plain", str), ("text/html", html_to_text)):
+        parts = [
+            convert(_content(part))
+            for part in message.walk()
+            if part.get_content_type() == kind
+            and not part.get_filename()
+            and part.get_content_disposition() != "attachment"
+        ]
+        text = clean_reply("\n".join(parts))
+        if text:
+            return text
+    return ""
+
+
+def has_files(message: EmailMessage) -> bool:
+    """Whether the reply carries pictures or files, which the app does not pass on."""
+    return any(
+        part.get_content_disposition() == "attachment" or part.get_content_maintype() == "image"
+        for part in message.walk()
+    )
+
+
+def _content(part: EmailMessage) -> str:
+    """A text part, decoded as well as possible: a wrong charset loses letters, not the reply."""
+    try:
+        return str(part.get_content())
+    except (LookupError, ValueError, KeyError):
+        payload = part.get_payload(decode=True)
+        return payload.decode("utf-8", "replace") if isinstance(payload, bytes) else ""
+
+
+def clean_reply(text: str) -> str:
+    """Leave only what the person wrote: no quoted original, no signature of the phone."""
+    lines = [
+        line.replace("\xa0", " ").replace("\u200b", "").rstrip()
+        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    lines = _without_quotes(lines)
+    for index, line in enumerate(lines):
+        if line in ("--", "—"):  # a signature starts here
+            lines = lines[:index]
+            break
+    kept = "\n".join(line for line in lines if not _SIGNATURE.fullmatch(line))
+    kept = re.sub(r"\n{3,}", "\n\n", kept).strip()
+    return kept if len(kept) <= MAX_LENGTH else f"{kept[:MAX_LENGTH].rstrip()}…"
+
+
+def _without_quotes(lines: list[str]) -> list[str]:
+    """Drop the quoted original, wherever it is: people also answer below it."""
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if _starts_original(lines, index):
+            break
+        if line.lstrip().startswith(">"):
+            index += 1
+            continue
+        if _WROTE_END.search(line):
+            start = _wrote_from(kept, line)
+            if start is not None:
+                del kept[start:]
+                following = next((later for later in lines[index + 1 :] if later.strip()), "")
+                if not following.lstrip().startswith(">"):
+                    break  # quoted without marks: everything below is the original
+                index += 1
+                continue
+        kept.append(line)
+        index += 1
+    return kept
+
+
+def _wrote_from(before: list[str], line: str) -> int | None:
+    """Where in `before` the "On Friday, X wrote:" that ends in `line` starts, if it is one."""
+    if _WROTE_START.match(line):
+        return len(before)
+    for back in (1, 2):
+        if len(before) >= back and _WROTE_START.match(before[-back]):
+            return len(before) - back
+    return None
+
+
+def _starts_original(lines: list[str], index: int) -> bool:
+    """Whether the original message, quoted without marks, starts at this line."""
+    line = lines[index]
+    if _ORIGINAL.fullmatch(line):
+        return True
+    if _HEADER_FROM.match(line):
+        nearby = lines[index + 1 : index + 6]
+        if sum(1 for other in nearby if _HEADER_OTHER.match(other)) >= 2:
+            return True
+    flat = " ".join(line.split()).casefold()
+    return len(flat) >= _OPENING and any(
+        opening.startswith(flat[:_OPENING]) for opening in _openings()
+    )
+
+
+# How much of a line has to match our own email for it to be recognised as quoted: mail
+# programs wrap the lines, each at its own width.
+_OPENING = 30
+
+
+@cache
+def _openings() -> tuple[str, ...]:
+    """The first sentence of the emails that ask for ideas, in every language."""
+    return tuple(
+        " ".join(Catalog(code).text(key).split()).casefold()
+        for code in available_languages()
+        for key in ("wishes.email_intro", "wishes.reminder_intro")
+    )
+
+
+# "Me gusta el té": the one gift that, without its accent, is a word that says nothing.
+_TEA = re.compile(r"\bté\b", re.IGNORECASE)
+
+
+def plain_words(text: str) -> str:
+    """Lowercase words without accents or punctuation: 'No SÉ!!' -> 'no se'."""
+    flat = unicodedata.normalize("NFKD", text.casefold())
+    flat = "".join(char for char in flat if not unicodedata.combining(char))
+    flat = re.sub(r"(.)\1{2,}", r"\1", flat)  # "nooo seee"
+    return " ".join(re.findall(r"[^\W_]+", flat))
+
+
+@cache
+def _unsure_pattern() -> re.Pattern[str]:
+    """Every catalogue's ways of saying "I don't know"; a `*` stands for up to two words."""
+    phrases = {
+        phrase.strip()
+        for code in available_languages()
+        for phrase in Catalog(code).text("wishes.phrases_unsure").split("|")
+        if phrase.strip()
+    }
+    # The longest first: "no se me ocurre nada" before "no se".
+    ordered = sorted(phrases, key=lambda phrase: (-len(phrase), phrase))
+    return re.compile(
+        r"\b(?:" + "|".join(p.replace("* ", r"(?:\w+ ){0,2}") for p in ordered) + r")\b"
+    )
+
+
+@cache
+def _courtesies() -> frozenset[str]:
+    """Whole messages that only say "got it": "vale" alone, but not "un vale para un spa"."""
+    return frozenset(
+        phrase.strip()
+        for code in available_languages()
+        for phrase in Catalog(code).text("wishes.phrases_courtesy").split("|")
+    )
+
+
+@cache
+def _filler_words() -> frozenset[str]:
+    """Words that say nothing about a gift on their own ("hello", "well", "for me")."""
+    return frozenset(
+        word
+        for code in available_languages()
+        for word in Catalog(code).text("wishes.words_filler").split()
+    )
+
+
+def classify(text: str, name: str = "") -> str:
+    """
+    What a message holds.
+
+    Args:
+        text: The message, already clean
+        name: Who wrote it: a signature is not an idea
+
+    Returns:
+        "ideas" when it mentions anything at all, "unsure" when it only says that they
+        do not know, and "nothing" when it is empty or just courtesy ("ok, thanks")
+    """
+    if _TEA.search(unicodedata.normalize("NFC", text)):
+        return "ideas"
+    words = plain_words(text)
+    if words in _courtesies():
+        return "nothing"
+    rest, unsure = _unsure_pattern().subn(" ", words)
+    ignored = _filler_words() | set(plain_words(name).split())
+    if any(word not in ignored and len(word) > 1 for word in rest.split()):
+        return "ideas"
+    return "unsure" if unsure else "nothing"

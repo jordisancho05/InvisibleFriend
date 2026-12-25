@@ -89,6 +89,7 @@ def test_each_file_lives_in_its_folder(tmp_path: Path) -> None:
     assert paths.draw_file("reyes") == tmp_path / "d" / "draws" / "reyes.json"
     assert paths.event_history_dir("reyes") == tmp_path / "d" / "history" / "reyes"
     assert paths.history_dir == tmp_path / "d" / "history"
+    assert paths.wishes_file("reyes") == tmp_path / "d" / "wishes" / "reyes.json"
 
 
 def test_resolving_the_folders_creates_nothing(tmp_path: Path) -> None:

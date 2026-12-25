@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Gift ideas by email**, an optional step with a switch per event (`ask_wishes` in `settings.yaml`),
+  off by default: with it off the draw and its emails are the same as before. From the new **Ideas**
+  section the organiser emails everyone to ask what they would like, may send a **reminder** later,
+  and reads the replies. Whoever gives to each person finds their ideas in the draw email. Both
+  emails can be sent again to anybody.
+- **Replies are read from the sender's mailbox** over IMAP (`services/reply_service.py`), with the same
+  app password: on request, and once more before the real send. Only emails with the request's code in
+  the subject are looked at, and nothing is marked, moved or deleted. The code says who each reply
+  belongs to, even from another address or from one that two people share.
+- **"I don't know" in many forms** is told apart from an idea, in Spanish, Catalan and English. All
+  that a person writes is kept in order and passed on in their own words, so a later change of mind
+  reaches whoever gives to them.
+- **Checking the ideas before the draw**: the section shows what each person asked for and lets the
+  organiser correct it. It never shows who gives to whom, and the log only says how many answered.
+- **Ideas are locked once the draw is sent**: the history keeps the ones its emails carried, and a
+  resend repeats them.
+- `python main.py --send` also puts the ideas already read in the emails. It does not ask for them or
+  read new replies.
+
+### Changed
+- Version 1.3.0 cannot open the settings while an event has the ideas turned on: it rejects the key
+  they are written with. With the switch off nothing changes.
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

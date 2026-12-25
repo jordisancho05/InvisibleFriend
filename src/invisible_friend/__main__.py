@@ -37,6 +37,7 @@ from invisible_friend.services.secret_santa import Overlap, SecretSantaService, 
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import configure_logging, get_logger
 from invisible_friend.validators import PairValidator
+from invisible_friend.wishes import prune_wishes, tally, wishes_for_draw
 
 # Named explicitly rather than with __name__: `python -m invisible_friend` runs
 # this file as "__main__", which is not a child of the package logger, so its
@@ -221,6 +222,8 @@ class InvisibleFriendApp:
         formatted = self.secret_santa_service.get_formatted_assignments(assignments)
         emails = {p.name: p.email for p in self.config.participants}
         email_service = self._build_email_service(simulate=False)
+        # Read once: the emails and the history say the same, and so will a resend.
+        wishes = wishes_for_draw(self.config.data, self.paths, self._clock)
         records: list[DrawRecord] = []  # the record as last saved, once there is one
         outcomes: dict[str, Delivery] = {}
 
@@ -228,7 +231,10 @@ class InvisibleFriendApp:
             self.save_assignments(assignments, output_path)
             records.append(
                 self.history.archive(
-                    formatted, language=self.config.language, gift=self.config.gift
+                    formatted,
+                    language=self.config.language,
+                    gift=self.config.gift,
+                    wishes=wishes,
                 )
             )
             logger.info("Draw archived to %s", records[-1].path)
@@ -249,7 +255,12 @@ class InvisibleFriendApp:
             save_outcomes()
 
         successful, failed = email_service.send_assignments(
-            formatted, emails, progress=progress, on_delivery=note, on_session=archive
+            formatted,
+            emails,
+            progress=progress,
+            on_delivery=note,
+            on_session=archive,
+            wishes=wishes,
         )
         if records[-1].deliveries != outcomes:
             save_outcomes()  # the last one has no next
@@ -265,6 +276,21 @@ class InvisibleFriendApp:
                 "person. To send the same draw again, use History in the window "
                 "(invisible-friend-gui); to really make a new one, add --again"
             )
+
+    def _report_wishes(self) -> None:
+        """Log how many people's ideas go in the emails, never whose nor which."""
+        if not self.config.event.ask_wishes:
+            return
+        wishes = wishes_for_draw(self.config.data, self.paths, self._clock)
+        if wishes is None:
+            logger.info("Nobody has been asked for ideas yet: the emails will not mention them")
+            return
+        counts = tally(wishes.values())
+        logger.info(
+            "Ideas for the emails: %s people with ideas, %s not sure, %s without. "
+            "New replies are only read from the window (Ideas)",
+            counts["ideas"], counts["unsure"], counts["none"],
+        )  # fmt: skip
 
     def run(
         self,
@@ -312,6 +338,7 @@ class InvisibleFriendApp:
             self.show_assignments(assignments)
 
         logger.info("STEP 3: Saving assignments, %s emails...", "sending" if send else "simulating")
+        self._report_wishes()
         if send:
             # Saved in there, once signed in.
             successful, failed, _ = self.deliver(assignments, output_path=output_path)
@@ -417,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         adopt_legacy_files(folders)
         prune_all(folders.history_dir)
+        prune_wishes(folders)
         app = InvisibleFriendApp(args.config, folders, args.event)
         app.run(send=args.send, output_path=args.output, hide_draw=args.hide_draw, again=args.again)
     except InvisibleFriendError as e:

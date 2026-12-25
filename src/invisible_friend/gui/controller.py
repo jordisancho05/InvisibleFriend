@@ -48,6 +48,7 @@ from invisible_friend.services.secret_santa import GUESSABLE_PLAYERS, Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import get_logger
+from invisible_friend.wishes import WishStore, prune_wishes, tally, wishes_for_draw
 
 logger = get_logger(__name__)
 
@@ -110,7 +111,7 @@ class AddressCheck:
 class Step:
     """One step of the Draw view: where it stands, and the catalogue text that says so."""
 
-    id: str  # "people", "sender", "test_draw", "test_email" or "send"
+    id: str  # "people", "sender", "test_draw", "test_email", "wishes" or "send"
     state: str  # "done", "todo" (nothing wrong, just not done) or "missing" (needs fixing)
     key: str
     values: dict[str, object] = field(default_factory=dict)
@@ -165,11 +166,17 @@ class GuiController:
         # How much that test draw had to repeat the earlier ones.
         self.test_overlap = Overlap.NONE
         prune_all(paths.history_dir, clock)
+        prune_wishes(paths, clock)
 
     @property
     def history(self) -> DrawHistory:
         """The open event's history: each event keeps its own."""
         return DrawHistory(self.paths.event_history_dir(self.data.event.id), self._clock)
+
+    @property
+    def wish_store(self) -> WishStore:
+        """What the open event's people would like: each event keeps its own too."""
+        return WishStore(self.paths.wishes_file(self.data.event.id), self._clock)
 
     # -- persistence ---------------------------------------------------------
 
@@ -234,6 +241,8 @@ class GuiController:
             self._changed()  # just the address: the test draw still holds
         else:
             self._draw_changed()
+        if person.name != old_name:
+            self.wish_store.rename(old_name, person.name)
         self._forget_unlisted_addresses()
         return person
 
@@ -242,6 +251,7 @@ class GuiController:
         del self.data.participants[self._index_of(name)]
         self.data.restrictions = [pair for pair in self.data.restrictions if name not in pair]
         self._draw_changed()
+        self.wish_store.remove(name)
         self._forget_unlisted_addresses()
 
     def set_active(self, name: str, active: bool) -> None:
@@ -312,6 +322,11 @@ class GuiController:
         """Turn on or off, for this event, that a draw avoids the earlier ones' pairs."""
         self.data.event.avoid_past_draws = avoid
         self._draw_changed()
+
+    def set_ask_wishes(self, ask: bool) -> None:
+        """Turn on or off, for this event, the optional step that asks for ideas by email."""
+        self.data.event.ask_wishes = ask
+        self._changed()  # it changes the emails, not who can draw whom
 
     def past_draws_note(self) -> tuple[str, dict[str, object]]:
         """What that rule does to the next draw, as a catalogue key and its values."""
@@ -405,6 +420,8 @@ class GuiController:
             gift=source.gift if source else GiftDetails(),
             continues=source.id if source else None,
             avoid_past_draws=source.avoid_past_draws if source else True,
+            # Only the switch: what people asked for was for the other exchange.
+            ask_wishes=source.ask_wishes if source else False,
         )
         self.data.events.append(event)
         self.data.active_event = event.id
@@ -433,6 +450,7 @@ class GuiController:
         self._changed()
         DrawHistory(self.paths.event_history_dir(event_id), self._clock).clear()
         self.paths.draw_file(event_id).unlink(missing_ok=True)
+        WishStore(self.paths.wishes_file(event_id), self._clock).delete()
         self._forget_unlisted_addresses()
 
     def _event(self, event_id: str) -> EventData:
@@ -534,7 +552,9 @@ class GuiController:
             raise InputError("errors.no_test_draw")
         giver, receiver = next(iter(self.test_draw.items()))
         language = self.data.language
-        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language)
+        wishes = wishes_for_draw(self.data, self.paths, self._clock)
+        wish = None if wishes is None else wishes.get(receiver)
+        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language, wish)
         return EmailTemplate.subject(language), body
 
     def send(self, progress: Callable[[int, int], None] | None = None) -> SendResult:
@@ -610,7 +630,10 @@ class GuiController:
             if self.test_draw
             else Step("test_draw", "todo", "gui.step_test_draw_todo"),
         ]
-        return [*steps, self._test_email_step(), self._send_step()]
+        steps.append(self._test_email_step())
+        if event.ask_wishes:
+            steps.append(self._wishes_step())
+        return [*steps, self._send_step()]
 
     def _test_email_step(self) -> Step:
         checks = self.address_checks()
@@ -629,6 +652,27 @@ class GuiController:
                 "test_email", "todo", "gui.step_test_email_some", {**values, "sent": len(tried)}
             )
         return Step("test_email", "done", "gui.step_test_email_done", values)
+
+    def _wishes_step(self) -> Step:
+        """How asking for ideas goes: optional, so answers that never come hold nothing up."""
+        found = self.wish_store.current(self.data.gift)
+        if self.current_draw() is not None:
+            return Step("wishes", "done", "wishes.step_locked")
+        if found is None:
+            return Step("wishes", "todo", "wishes.step_todo")
+        players = self.data.event.players
+        failed = 0
+        for person in players:
+            answers = found.people.get(person.name)
+            sent = answers.last_email(person.email) if answers else None
+            failed += sent is not None and not sent.delivered
+        if failed:
+            values: dict[str, object] = {"failed": failed, "count": len(players)}
+            return Step("wishes", "missing", "wishes.step_failed", values)
+        counts = tally(found.wish(person.name) for person in players)
+        if counts["none"]:
+            return Step("wishes", "todo", "wishes.summary", {**counts})
+        return Step("wishes", "done", "wishes.step_done", {**counts})
 
     def _send_step(self) -> Step:
         sent = self.current_draw()
@@ -773,7 +817,7 @@ class GuiController:
         """
         Send a draw's emails again: the SAME assignment, never a new draw.
 
-        The emails carry the gift details and language the draw was sent with;
+        The emails carry the gift details, ideas and language the draw was sent with;
         the address is each person's current one (see `recipients`).
 
         Args:
@@ -801,6 +845,7 @@ class GuiController:
             emails,
             progress=progress,
             on_delivery=outcomes.__setitem__,
+            wishes=fresh.wishes,
         )
         when = self._clock().replace(microsecond=0)
         self.history.update_deliveries(

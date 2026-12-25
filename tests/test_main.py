@@ -26,9 +26,11 @@ from invisible_friend.exceptions import (
     LoginRejectedError,
 )
 from invisible_friend.history import Delivery, DrawHistory, DrawRecord
+from invisible_friend.models import GiftDetails, Wish
 from invisible_friend.paths import app_paths
 from invisible_friend.services.secret_santa import Overlap, overlap
 from invisible_friend.utils.logger import PACKAGE_LOGGER
+from invisible_friend.wishes import WishStore
 
 MINIMAL_YAML = """
 participants:
@@ -128,6 +130,7 @@ def test_send_flag_enables_delivery(environment: Path, monkeypatch: pytest.Monke
         progress: object = None,
         on_delivery: object = None,
         on_session: Callable[[], None] = lambda: None,
+        wishes: object = None,
     ) -> tuple[int, int]:
         calls.append(simulate)
         on_session()
@@ -435,6 +438,67 @@ def test_the_delivery_log_does_not_follow_the_draw(
         if r.getMessage().startswith("Email sent to ")
     ]
     assert sent == ["Alice", "Bob", "Charlie"]
+
+
+def _run(environment: Path, *flags: str) -> int:
+    output = str(environment.parent / "o.json")
+    return main([*flags, "--config", str(environment), "--output", output])
+
+
+def test_the_ideas_go_out_from_the_command_line_too(
+    environment: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same draw as from the window. The log counts the ideas: no names, no words."""
+    environment.write_text("ask_wishes: true\n" + MINIMAL_YAML, encoding="utf-8")
+    store = WishStore(app_paths().wishes_file("navidad"))
+    store.correct(GiftDetails(), "Bob", "Una bufanda")
+    store.correct(GiftDetails(), "Charlie", "No lo tengo claro")
+
+    with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER):
+        assert _run(environment) == 0
+        with patch("smtplib.SMTP_SSL") as mock_smtp:
+            assert _run(environment, "--send", "--hide-draw") == 0
+
+    calls = mock_smtp.return_value.__enter__.return_value.sendmail.call_args_list
+    bodies = {
+        call.args[1]: message_from_string(call.args[2], policy=policy.default).get_content()
+        for call in calls
+    }
+    record = DrawHistory(app_paths().event_history_dir("navidad")).records()[0]
+    giver = next(name for name, receiver in record.assignments.items() if receiver == "Bob")
+    assert [to for to, body in bodies.items() if "Una bufanda" in body] == [
+        f"{giver.lower()}@example.com"
+    ]
+    assert record.wishes == {
+        "Alice": Wish("none"),
+        "Bob": Wish("ideas", ("Una bufanda",)),
+        "Charlie": Wish("unsure", ("No lo tengo claro",)),
+    }
+    assert "1 people with ideas, 1 not sure, 1 without" in caplog.text
+    assert "bufanda" not in caplog.text
+
+
+def test_with_nobody_asked_the_emails_say_nothing_about_ideas(
+    environment: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The step is on, but it was skipped this time."""
+    environment.write_text("ask_wishes: true\n" + MINIMAL_YAML, encoding="utf-8")
+
+    with caplog.at_level(logging.INFO, logger=PACKAGE_LOGGER), patch("smtplib.SMTP_SSL"):
+        assert _run(environment, "--send") == 0
+
+    assert "Nobody has been asked for ideas" in caplog.text
+    assert DrawHistory(app_paths().event_history_dir("navidad")).records()[0].wishes is None
+
+
+def test_old_ideas_are_pruned_on_start(environment: Path) -> None:
+    """People's words are not kept longer than the draws."""
+    store = WishStore(app_paths().wishes_file("navidad"), lambda: datetime(2001, 12, 1))
+    store.ensure(GiftDetails(), ["Alice"])
+
+    _run(environment)
+
+    assert not store.path.exists()
 
 
 EVENTS_YAML = """

@@ -6,7 +6,8 @@ Secret Santa (Amigo Invisible) organiser in **Python**: a Tkinter window and a C
 settings file. It keeps separate **events** (Christmas, Epiphany...), each with its own
 participants (who may sit a draw out), restrictions, gift details and history; it generates the
 assignment as a single cycle that avoids the pairs of the event's last draws, emails each participant
-their assigned person over Gmail SMTP and archives every real send for a year (longer if the next
+their assigned person over Gmail SMTP (with that person's gift ideas, if the event asks for them by
+email and reads the replies over IMAP) and archives every real send for a year (longer if the next
 draw must avoid it). Packaged app under
 `src/invisible_friend/`; the executable is built with PyInstaller.
 
@@ -16,20 +17,25 @@ draw must avoid it). Packaged app under
   `output/`, `logs/` stay gitignored. Only the `*.example.*` templates (fake names) are versioned.
 - **Sending email is opt-in**: the CLI simulates unless `--send`; the window sends only after a
   confirmation. Only a real send reads the credentials.
+- **The mailbox is the user's own**: replies are read on request or right before a confirmed send,
+  read-only, and only those with the request's code; never mark, move or delete one. What people wrote
+  never goes to the log.
 - **Nothing may reveal who gives to whom**: the draw is DEBUG-only (`--debug`); INFO names a
   message's recipient, never their receiver; givers are logged and listed in the participants'
-  order, never in draw order. `--hide-draw` keeps it off the console (excludes `--debug`).
+  order, never in draw order. `--hide-draw` keeps it off the console (excludes `--debug`). The Ideas
+  view says who asked for what, never who gives to them.
 - **Language split**: code is **English**. Every text the window or an email shows lives in
   `locales/<code>.json` (`es` default, `en`), read through `i18n`; both keep the same keys.
 - **Tests never touch the outside world**: no SMTP socket, no real `.env` / settings / app folders
-  (`INVISIBLE_FRIEND_HOME` points at a temp folder). Patch `smtplib.SMTP_SSL`, fake names only.
+  (`INVISIBLE_FRIEND_HOME` points at a temp folder). Patch `smtplib.SMTP_SSL` and
+  `imaplib.IMAP4_SSL` (`tests/mailbox.py`), fake names only.
 - **Don't commit or push** unless explicitly asked.
 
 ## Stack
 - **Python ≥3.11** (developed on 3.14) with **Tkinter**
 - `PyYAML` ≥6.0 — read and write `settings.yaml`
 - `python-dotenv` ≥1.0 — read the app folder's `.env`
-- stdlib `smtplib` + `ssl` — Gmail SMTP over SSL (port 465)
+- stdlib `smtplib` + `ssl` — Gmail SMTP over SSL (port 465); `imaplib` — the replies (port 993)
 - Dev: `pytest`, `pytest-cov`, `pytest-mock`, `ruff`, `mypy`, `types-PyYAML` (the `dev` extra).
 - Build: `pyinstaller` (the `build` extra).
 
@@ -55,7 +61,8 @@ ruff check . ; mypy src           # lint + types
   `language`; a legacy single-event file still loads);
   `save_settings()` / `write_credentials()`; anything malformed → `ConfigError`.
 - `models.py` — `Person` (equality/hash **by name**, `active`), `Assignment`, `GiftDetails`,
-  `EventData` (`players`, `shared_addresses()`, `avoid_past_draws`, `continues`), `ConfigData`,
+  `EventData` (`players`, `shared_addresses()`, `avoid_past_draws`, `continues`, `ask_wishes`),
+  `Wish`, `ConfigData`,
   `is_valid_email()`.
 - `exceptions.py` — `InvisibleFriendError` + `ConfigError` / `EmailError` / `ValidationError` /
   `AssignmentError` and their subclasses, `AlreadySentError`.
@@ -65,8 +72,13 @@ ruff check . ; mypy src           # lint + types
   search (`ImpossibleDrawError` only when proven); returned in the participants' order. `previous`
   draws are avoided both ways, then allow swaps, then repeats (`Overlap`); restrictions never yield.
 - `services/email_service.py` — one SMTP session per batch: `send_assignments()`,
-  `send_test_emails()` (progress, `on_delivery`, `on_session`), `check_login()`; opening the
+  `send_test_emails()`, `send_wish_requests()` (progress, `on_delivery`, `on_session`),
+  `check_login()`; opening the
   session raises `ServerUnreachableError` / `LoginRejectedError`.
+- `services/reply_service.py` — `ReplyService.fetch()`: the replies to a request for ideas, over IMAP.
+- `replies.py` — what a reply really says, and `classify()`: ideas, "I don't know" or nothing.
+- `wishes.py` — `WishStore` (`wishes/<id>.json`: who was asked, replies, corrections),
+  `wishes_for_draw()` (`None` = the emails say nothing about ideas), `prune_wishes()`.
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
   delivery, resend updates, `current(gift)`, `previous()` / `previous_draws()` (what a new draw
@@ -74,7 +86,7 @@ ruff check . ; mypy src           # lint + types
 - `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes).
 - `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
   a second draw for the same exchange needs `--again`) + CLI.
-- `gui/` — `controller.py` (all logic, no Tk), `app.py`, `dialogs.py`, `tour.py`, `widgets.py`,
+- `gui/` — `controller.py` and `wish_desk.py` (all logic, no Tk), `app.py`, `wish_view.py`, `dialogs.py`, `tour.py`, `widgets.py`,
   `theme.py`.
 
 ## Conventions
@@ -83,5 +95,6 @@ ruff check . ; mypy src           # lint + types
 - Window logic lives in `GuiController` (tested without Tk); colours and fonts come from `theme.py`.
 - Raise the project's own exceptions, chained with `raise ... from e`. Layering points downward only.
 - **Domain invariants**: single cycle, no fixed points, everyone gives and receives once, symmetric
-  restrictions; earlier draws may give way (said without names), restrictions never; a resend reuses the archived draw. Only the open event's active people are drawn
+  restrictions; earlier draws may give way (said without names), restrictions never; a resend reuses the archived draw
+  and its ideas, which are locked once it is sent. Asking for ideas is optional and never holds up a draw. Only the open event's active people are drawn
   and emailed. Assert invariants over many runs.

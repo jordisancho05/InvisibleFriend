@@ -46,6 +46,8 @@ invisible-friend-gui                       # window script (no console on Window
   pruned after a year unless the next draw must avoid it) and the rotating `invisible_friend.log` live in the app data/log folders.
 - Without `--event` the CLI draws the event last opened in the window (`app.active_event`), or
   the first; only that event's people with `active` (the default) are drawn and emailed.
+- The CLI sends the ideas already read in the window (`wishes/<event>.json`), but neither asks for them
+  nor reads new replies.
 - **The log never records who was drawn for whom unless you pass `--debug`**, and recipients are
   logged in the participants' order, never in draw order.
 - **Taking part yourself?** `--send --hide-draw` keeps the draw off the console too. The JSON still
@@ -61,7 +63,7 @@ pytest -k email                            # by keyword
 pytest -q                                  # quiet
 pytest --cov=invisible_friend --cov-report=term-missing   # coverage (opt-in, not in addopts)
 ```
-- **No SMTP, no real data in tests**: `smtplib.SMTP_SSL` is mocked and the autouse fixture points
+- **No SMTP or IMAP, no real data in tests**: `smtplib.SMTP_SSL` and `imaplib.IMAP4_SSL` are mocked and the autouse fixture points
   `INVISIBLE_FRIEND_HOME` at a temporary folder. A test that opens a socket is a bug.
 - Randomness: `SecretSantaService` shuffles, so assert **invariants** (it's a cycle, no forbidden
   pair, everyone appears once) — never a fixed expected mapping.

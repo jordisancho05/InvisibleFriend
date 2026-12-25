@@ -12,7 +12,8 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 - `__init__.py` — exposes `__version__`, read from the installed metadata.
 - `paths.py` — `app_paths(platform, environ, home)` → `AppPaths(config_dir, data_dir, log_dir)`
   with `settings_file`, `env_file`, `history_dir` (the root) and, per event,
-  `event_history_dir(id)` (`history/<id>`) and `draw_file(id)` (`draws/<id>.json`).
+  `event_history_dir(id)` (`history/<id>`), `draw_file(id)` (`draws/<id>.json`) and
+  `wishes_file(id)` (`wishes/<id>.json`).
   Windows: config in `%APPDATA%\InvisibleFriend`, data and logs in `%LOCALAPPDATA%\InvisibleFriend`;
   macOS: `~/Library/Application Support/InvisibleFriend` + `~/Library/Logs/InvisibleFriend`; Linux:
   XDG (`~/.config`, `~/.local/share`, `~/.local/state`, absolute values only) under
@@ -23,26 +24,27 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 - `config.py` — `Config(config_path, env_path, event)` (paths default to the app folder). Loads
   the `.env` with `load_dotenv` (variables already set win), parses the YAML into `ConfigData` and
   validates it at load time. The file holds an `events` list (each `id`, `name`, `participants`,
-  `restrictions`, `gift`, `avoid_past_draws`, `continues`); a legacy file with those keys (all but
+  `restrictions`, `gift`, `avoid_past_draws`, `ask_wishes`, `continues`); a legacy file with those keys (all but
   `continues`) at the top level is read as one
   event named after Christmas in its language. The open event is `event` (name or id,
   case-insensitive), else `app.active_event`, else the first. Duplicate names, malformed
   restrictions, non-numeric numbers, an unsupported `app.language`, a `gift` section with an
-  unknown key, an impossible date or max < min, a non-boolean `active` or `avoid_past_draws`, duplicate event names or
+  unknown key, an impossible date or max < min, a non-boolean `active`, `avoid_past_draws` or `ask_wishes`, duplicate event names or
   ids, an id that is not a slug, a `continues` that names no event or leads back to itself, both layouts at once and an unknown `event` all raise
   `ConfigError` (event errors name their event). Properties: `event`, `events`,
   `participants`, `players`, `restrictions`, `gift` (the open event's), `max_attempts`,
   `smtp_server`, `smtp_port`, `language`, `data`, plus `email_sender` / `email_password` from
   the environment. `save_settings(data, path)` regenerates the YAML (fixed header, pairs inline, atomic);
-  It writes every event with its id, and only what differs from the default in `active: false` (someone sitting a draw out), `avoid_past_draws: false` and `continues`.
+  It writes every event with its id, and only what differs from the default in `active: false` (someone sitting a draw out), `avoid_past_draws: false`, `ask_wishes: true` and `continues`.
   `write_credentials(env_path, sender, password)` rewrites the `.env` (quoted values, other keys kept,
   owner-only, atomic) and puts the values into `os.environ` so the running app uses them at once.
 - `models.py` — `Person` (validates a non-empty name and a well-formed email, hashed/compared **by
   name only**; `active=False` keeps them listed but out of the draw), `Assignment`, `GiftDetails`
   (frozen; 24/12, 30 € minimum and no maximum by default; rejects an impossible date — 29 February
   allowed — a minimum below 1 and max < min), `EventData` (id, name, participants, restrictions,
-  gift, `avoid_past_draws`, `continues` = id of the event it was copied from; `players` = the active people, `shared_addresses()` = the players who get their email at one
-  same address), `ConfigData` (events, `active_event`, `earlier_events()` = the ids the open one
+  gift, `avoid_past_draws`, `ask_wishes`, `continues` = id of the event it was copied from; `players` = the active people, `shared_addresses()` = the players who get their email at one
+  same address), `Wish` (state `ideas` / `unsure` / `none` and the person's own words, as their giver
+  reads them), `ConfigData` (events, `active_event`, `earlier_events()` = the ids the open one
   carries on from, closest first, and the shared
   `max_attempts`, SMTP and `language`; `event` plus `participants` / `restrictions` / `gift`
   read and write the open event), `slugify()` / `unique_id()` (ids that name folders:
@@ -64,22 +66,41 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   = `max(1, (players - 1) // 4)`; `overlap(draw, previous)` → `Overlap` says what gave way.
 - `services/email_service.py` — `EmailService(server, port, sender, password, gift, language)`.
   `_session()` yields one authenticated `SMTP_SSL` (with `SMTP_TIMEOUT`) reused by the whole batch. `_send_many()` drives
-  `send_assignments()` and `send_test_emails()`: per person it sends (or simulates), counts and
+  `send_assignments()`, `send_test_emails()` and `send_wish_requests()` (the request for ideas or its
+  reminder, with `WISHES_HEADER` so that its copies are not taken for replies): per person it sends (or simulates), counts and
   calls `on_delivery(name, delivered)` and `progress(done, total)`; `on_session()` runs once signed
   in, before the first email; a missing address is a warning and
   a failure, an SMTP failure of one person never stops the rest, a session that cannot open raises
   `ServerUnreachableError`, `LoginRejectedError` or `EmailError`, and one that closes badly only logs. `check_login()` signs in and out, sending nothing. INFO names only the recipient.
-- `templates/email_template.py` — `subject(lang)`, `render_body(name, assigned, gift, lang)`,
+- `services/reply_service.py` — `ReplyService(server, address, password)`: `fetch(code, since, known,
+  progress)` opens the sender's mailbox over IMAP (`imap_server()`: `smtp.X` → `imap.X`, port 993, the
+  same app password), looks read-only into the folder with all the mail (or the inbox) and the spam,
+  and returns `(number, Reply)` for each new message whose subject has the request's code, oldest
+  first. It leaves out our own emails and automatic answers, and marks nothing as read (`BODY.PEEK`).
+  An account with IMAP off raises `MailboxRefusedError`.
+- `replies.py` — pure text: `reply_text(message)` (plain or HTML) through `clean_reply()`, which drops
+  the quoted original, the "wrote:" line and the signature; `classify(text, name)` → `ideas`,
+  `unsure` or `nothing` (an "ok, thanks"), with the phrases of the catalogues' `wishes` section in
+  every language; `reference(code, number)` / `number_in(subject, code)`.
+- `wishes.py` — `WishStore(path, clock)`, one JSON per event: `current(gift)` is the `WishRound` of the
+  coming exchange (last year's does not count), `ensure()` numbers people, `note_sent()`,
+  `add_replies()` (each message once), `correct()`, `rename()`, `remove()`, `delete()`. `Answers.wish()`
+  is what the giver reads: every message in order, or the organiser's `Correction` plus what came
+  after it. `wishes_for_draw(data, paths, clock)` → name → `Wish`, or `None` (switch off, or nobody
+  asked): the emails then say nothing about ideas. `tally()` counts; `prune_wishes()` after a year.
+- `templates/email_template.py` — `subject(lang)`, `render_body(name, assigned, gift, lang, wish)`,
   `exchange_date(gift, lang)`, `budget(gift, lang)` (minimum alone, single amount or range),
-  `test_subject(lang)` / `render_test_body(name, lang)`. Lines are assembled one by one; all copy
+  `test_subject(lang)` / `render_test_body(name, lang)`, `wishes_subject()` /
+  `render_wishes_body()`. Lines are assembled one by one; all copy
   comes from the catalogues.
 - `i18n.py` + `locales/{es,en}.json` — every text the window or an email shows, keyed
-  `section.name` (`email`, `months`, `gui`, `errors`, `tour`). `Catalog(lang).text(key, **values)`
+  `section.name` (`email`, `months`, `gui`, `errors`, `tour`, `wishes`...). `Catalog(lang).text(key, **values)`
   falls back to English, then to the key. `locales_folder()` reads from PyInstaller's `_MEIPASS`
   inside the executable. Spanish is the default.
 - `history.py` — `DrawHistory(directory, clock)`, one per event folder: `archive()` writes one JSON
   per real send, named
-  `YYYY-MM-DD_HH-MM-SS[-n].json`, with the assignment, counts, language, `GiftDetails` and a
+  `YYYY-MM-DD_HH-MM-SS[-n].json`, with the assignment, counts, language, `GiftDetails`, the ideas (`wishes`, only if
+  the emails carried them) and a
   `Delivery(email, delivered, when)` per giver; `update_deliveries()` merges one
   outcome (or a resend) and recounts; `undelivered()` lists who is still waiting;
   `current(gift)` is the draw already sent for the coming exchange, if any;
@@ -104,30 +125,35 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   → `SecretSantaService` → `DrawHistory` (the event's folder) and draws the event's `players` avoiding `previous_draws()`; `overlap` keeps what had to give way (a WARNING with no names). `run(send, output_path, hide_draw, again)`: refuse a
   second draw for the same exchange (`AlreadySentError`, unless `again`) → generate → print (skipped
   under `hide_draw`) → save JSON and simulate, or `deliver()` for real. `deliver(assignments, progress,
-  output_path)` saves the JSON and archives the draw once signed in and before the first email, then
+  output_path)` takes the ideas from `wishes_for_draw()`, saves the JSON and archives the draw once signed in and before the first email, then
   notes each outcome as it happens (always all of them so far, so a failed write is made up for), so a delivery cut short can be resent — shared with the window.
   `parse_args()`: `--send`, `--again` (only with it), `--debug` | `--hide-draw` (mutually exclusive), `--config`, `--event`,
   `--output` (defaults: the app folder's files, `draws/<event>.json`), `--version`. `main()`
-  configures logging, adopts legacy files, prunes every history and runs; it returns 0, or 1 after a controlled failure.
+  configures logging, adopts legacy files, prunes every history and the old ideas, and runs; it returns 0, or 1 after a controlled failure.
 - `gui/controller.py` — `GuiController(paths, clock)`: loads the settings (a broken file is copied
   aside as `settings.broken-<stamp>.yaml` and the window starts empty), validates and autosaves every
   edit (participants and whether they take part, restrictions with cascading renames/removals,
   gift, language, sender), manages the events (`event_summaries()`, `switch_event()`,
   `create_event(name, copy_from)` — a deep copy that `continues` the original —, `rename_event()` keeping the id, and
-  `delete_event()` with its history and last draw; never the last one), switches the rule about
-  earlier draws (`set_avoid_past_draws()`, `past_draws_note()`), runs
+  `delete_event()` with its history, ideas and last draw; never the last one), switches the rule about
+  earlier draws (`set_avoid_past_draws()`, `past_draws_note()`) and the step for ideas
+  (`set_ask_wishes()`), runs
   the test draw (never sent, never archived), the email preview, the real send (a NEW draw through
   `InvisibleFriendApp.deliver`), the test email (`send_test_emails(progress, names)`:
   every player, or only the named ones; an empty list is refused, never "everyone"), the history `recipients()` (sorted,
-  current address first) and `resend()` (same assignment, the draw's gift and language, current
+  current address first) and `resend()` (same assignment, the draw's gift, ideas and language, current
   address), and keeps `window.json` (tutorial seen; `address_checks()`: how the last test email to each
   address went, for 90 days). `draw_steps()` says how each step of the Draw view stands,
   `current_draw()` finds the draw already sent for the coming exchange, `shares_address_with()` who
   else gets their email at somebody's address, and `days_left()` counts to it.
   Any edit that changes who can draw whom clears the test draw (`_draw_changed()`). Errors the user can fix are `InputError(key)`.
   No Tk anywhere.
+- `gui/wish_desk.py` — `WishDesk(controller)`, the logic of the Ideas view without Tk: `rows()`,
+  `summary()`, `ask(names, reminder)` (also resends), `read()`, `correct()` / `restore()`; once the draw
+  is sent `locked()` refuses them all. `gui/wish_view.py` has the view and one person's dialog. Before a
+  real send the window reads the replies once more, and goes on with those it has if it cannot.
 - `gui/app.py` — `SantaApp`: header, sidebar with the open-event chooser, one view at a time
-  (`events`, `people`, `restrictions`, `gift`, `sender`, `draw`, `history`, `settings`; the
+  (`events`, `people`, `restrictions`, `gift`, `wishes`, `sender`, `draw`, `history`, `settings`; the
   event's views show its name next to the title); network work on a daemon thread that reports through a
   queue polled with `after()`. `main()` (the `invisible-friend-gui` script, `gui.py`,
   `python -m invisible_friend.gui`) enables DPI awareness on Windows, logs to file only, adopts legacy
@@ -148,6 +174,8 @@ point **downward only**; nothing below `gui/` imports Tk.
 
 ## Privacy model
 - Personal data (names, emails, credentials, draws) lives in the app folders, outside the repo.
+- The ideas are people's own words: they live in the data folder, never in the settings or the log, and
+  the Ideas view never says who gives to whom.
 - The draw is DEBUG-only in the log; INFO names recipients, never receivers, and never in draw
   order. The window reveals a draw only behind a warning and a second click; history lists people
   alphabetically with their delivery status, never their receiver.

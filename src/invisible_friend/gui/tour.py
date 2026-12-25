@@ -24,6 +24,7 @@ STEPS: tuple[tuple[str | None, str], ...] = (
     ("people", "people"),
     ("restrictions", "restrictions"),
     ("gift", "gift"),
+    ("wishes", "wishes"),
     ("sender", "sender"),
     ("draw", "draw"),
     ("history", "history"),

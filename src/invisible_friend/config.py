@@ -32,7 +32,7 @@ from invisible_friend.utils.file_handler import FileHandler
 # The keys of the `gift` section are exactly the fields of GiftDetails.
 _GIFT_KEYS = tuple(f.name for f in fields(GiftDetails))
 # What one event holds; the same keys at the top level make the single-event layout.
-_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift", "avoid_past_draws")
+_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift", "avoid_past_draws", "ask_wishes")
 _EVENT_KEYS = ("id", "name", "continues", *_SINGLE_EVENT_KEYS)
 
 
@@ -185,7 +185,7 @@ class Config:
     def _build_event(
         self, event_id: str, name: str, section: dict[str, Any], prefix: str
     ) -> EventData:
-        """One event's gift, people, restrictions and past draws rule; errors say which event."""
+        """One event's gift, people, restrictions and switches; errors say which event."""
         try:
             gift = self._build_gift(section.get("gift"))
             participants_data = section.get("participants", [])
@@ -200,12 +200,21 @@ class Config:
             avoid_past_draws = section.get("avoid_past_draws", True)
             if not isinstance(avoid_past_draws, bool):
                 raise ConfigError("'avoid_past_draws' must be true or false")
+            ask_wishes = section.get("ask_wishes", False)
+            if not isinstance(ask_wishes, bool):
+                raise ConfigError("'ask_wishes' must be true or false")
         except ConfigError as e:
             if prefix:
                 raise ConfigError(f"{prefix}{e}") from e
             raise
         return EventData(
-            event_id, name, participants, restrictions, gift, avoid_past_draws=avoid_past_draws
+            event_id,
+            name,
+            participants,
+            restrictions,
+            gift,
+            avoid_past_draws=avoid_past_draws,
+            ask_wishes=ask_wishes,
         )
 
     @staticmethod
@@ -432,7 +441,7 @@ _SettingsDumper.add_representer(_Pair, _represent_pair)
 
 
 def _event_document(event: EventData) -> dict[str, Any]:
-    """One event as YAML; `active`, `continues` and `avoid_past_draws` only when not the default."""
+    """One event as YAML; `active`, `continues` and the switches only when not the default."""
     return {
         "id": event.id,
         "name": event.name,
@@ -449,6 +458,7 @@ def _event_document(event: EventData) -> dict[str, Any]:
         ],
         "restrictions": [_Pair(pair) for pair in event.restrictions],
         **({} if event.avoid_past_draws else {"avoid_past_draws": False}),
+        **({"ask_wishes": True} if event.ask_wishes else {}),
     }
 
 

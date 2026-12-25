@@ -46,6 +46,8 @@
 - A draw is archived before its first email; an email with no record behind it is a blocker.
 - A second draw for the same exchange needs an explicit yes (`--again`, or the window's second
   confirmation), and nothing can start while a delivery runs.
+- The sender's mailbox is only read: anything that marks, moves or deletes a message, or looks at one
+  without the request's code, is a blocker. So is a log line with what somebody wrote.
 - A participant without an email is a logged warning plus a failure count — it must not raise or
   abort the rest of the batch.
 - SMTP failures surface as `EmailError`, never as a raw `smtplib` exception escaping the service.
@@ -74,7 +76,7 @@
 - New public functions are type-hinted (`mypy` runs with `disallow_untyped_defs`).
 
 ## Tests
-- **No network, no SMTP, no real config files.** `smtplib.SMTP_SSL` patched, `tmp_path` for files,
+- **No network, no SMTP or IMAP, no real config files.** `smtplib.SMTP_SSL` and `imaplib.IMAP4_SSL` patched, `tmp_path` for files,
   `monkeypatch` for env and CWD; the autouse fixture points `INVISIBLE_FRIEND_HOME` at a temp folder.
   A test that reads a real `.env`, settings or app folder is a blocker — it passes on your machine
   and fails everywhere else (or, worse, emails real people).

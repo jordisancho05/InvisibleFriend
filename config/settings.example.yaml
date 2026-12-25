@@ -78,6 +78,11 @@ events:
     # people or fewer it leaves so few draws that the new one can be guessed.
     avoid_past_draws: true
 
+    # OPTIONAL: true adds a step to ask everyone by email what they would like, and
+    # the draw emails carry the answers; false (the default) leaves everything as is.
+    # The ideas themselves are not kept here, but in the app's data folder.
+    ask_wishes: false
+
   - id: reyes
     name: Reyes
     # continues: navidad  # OPTIONAL: the id of the event this one carries on from,

@@ -5,7 +5,7 @@ language catalogues in ``locales/`` (Spanish by default, English too).
 """
 
 from invisible_friend.i18n import DEFAULT_LANGUAGE, Catalog
-from invisible_friend.models import GiftDetails
+from invisible_friend.models import GiftDetails, Wish
 
 
 class EmailTemplate:
@@ -22,6 +22,7 @@ class EmailTemplate:
         assigned_person: str,
         gift: GiftDetails | None = None,
         language: str = DEFAULT_LANGUAGE,
+        wish: Wish | None = None,
     ) -> str:
         """
         Render the plain-text email body.
@@ -34,6 +35,7 @@ class EmailTemplate:
             assigned_person: Name of their secret friend
             gift: Exchange date and budget; the defaults when omitted
             language: Language code of the email
+            wish: What the secret friend would like; None (nobody was asked) says nothing
 
         Returns:
             Formatted email body
@@ -48,6 +50,7 @@ class EmailTemplate:
             "",
             text("email.assigned", assigned=assigned_person),
             "",
+            *EmailTemplate._wish_lines(assigned_person, wish, language),
             text("email.remember"),
             f"- {text('email.prepare')}",
             f"- {text('email.exchange', date=date)}",
@@ -56,6 +59,60 @@ class EmailTemplate:
             f"- {text('email.enjoy')}",
             "",
             text("email.thanks"),
+        ]
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _wish_lines(name: str, wish: Wish | None, language: str) -> list[str]:
+        """What the secret friend asked for, in their own words, each message apart."""
+        if wish is None:
+            return []
+        text = Catalog(language).text
+        lines = [text(f"wishes.draw_{wish.state}", name=name), ""]
+        for index, message in enumerate(wish.texts):
+            if index:
+                lines += [text("wishes.draw_later"), ""]
+            lines += [f"    {line}".rstrip() for line in message.splitlines()]
+            lines.append("")
+        return lines
+
+    @staticmethod
+    def wishes_subject(
+        reference: str, reminder: bool = False, language: str = DEFAULT_LANGUAGE
+    ) -> str:
+        """Subject of the email that asks for ideas, with the code that identifies the reply."""
+        key = "wishes.reminder_subject" if reminder else "wishes.email_subject"
+        return Catalog(language).text(key, reference=reference)
+
+    @staticmethod
+    def render_wishes_body(
+        name: str,
+        gift: GiftDetails | None = None,
+        reminder: bool = False,
+        language: str = DEFAULT_LANGUAGE,
+    ) -> str:
+        """The email that asks somebody what they would like, or reminds them to answer."""
+        text = Catalog(language).text
+        details = gift if gift is not None else GiftDetails()
+        date = EmailTemplate.exchange_date(details, language)
+        lines = [
+            text("email.greeting", name=name),
+            "",
+            # Known to `replies.py`, which cuts the quoted original from a reply here.
+            text("wishes.reminder_intro" if reminder else "wishes.email_intro"),
+            "",
+            f"- {text('wishes.email_free')}",
+            f"- {text('wishes.email_unsure')}",
+            f"- {text('wishes.email_change')}",
+            f"- {text('wishes.email_words')}",
+            f"- {text('wishes.email_subject_note')}",
+            "",
+            text("wishes.email_readers"),
+            "",
+            f"- {text('email.exchange', date=date)}",
+            f"- {EmailTemplate.budget(details, language)}",
+            "",
+            text("email.test_thanks"),
         ]
         return "\n".join(lines) + "\n"
 

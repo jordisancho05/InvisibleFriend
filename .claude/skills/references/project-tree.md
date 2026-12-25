@@ -31,16 +31,21 @@ Pinvisiblefriend/
 │       ├── validators.py     # PairValidator (symmetric frozenset restrictions)
 │       ├── i18n.py           # Catalog: window + email texts, fallback to English
 │       ├── history.py        # DrawHistory: dated records per event, per-person delivery, yearly prune
+│       ├── replies.py        # What a reply says: cleaning, ideas or "I don't know", the subject's code
+│       ├── wishes.py         # WishStore: who was asked for ideas, replies, corrections
 │       ├── locales/
 │       │   ├── es.json       # Spanish texts (default)
 │       │   └── en.json       # English texts
 │       ├── services/
 │       │   ├── secret_santa.py   # SecretSantaService: cycle + retries, participants' order
-│       │   └── email_service.py  # EmailService: one SMTP session per batch, test emails, login check
+│       │   ├── email_service.py  # EmailService: one SMTP session per batch, test emails, login check
+│       │   └── reply_service.py  # ReplyService: the replies with ideas, over IMAP, read-only
 │       ├── templates/
 │       │   └── email_template.py # EmailTemplate: assignment and test emails from the catalogues
 │       ├── gui/
 │       │   ├── controller.py # GuiController: all the window's logic, no Tk
+│       │   ├── wish_desk.py  # WishDesk: the logic of the Ideas view, no Tk
+│       │   ├── wish_view.py  # The Ideas view and one person's dialog
 │       │   ├── app.py        # SantaApp: header, sidebar, views, worker threads; main()
 │       │   ├── dialogs.py    # Person / restriction / event / recipients / confirm / message / text
 │       │   ├── tour.py       # Guided tour (Continue / Skip)
@@ -55,6 +60,8 @@ Pinvisiblefriend/
 │   ├── test_paths.py / test_history.py / test_i18n.py
 │   ├── test_config.py / test_models.py / test_validators.py / test_secret_santa.py
 │   ├── test_email_service.py / test_email_template.py / test_file_handler.py / test_logger.py
+│   ├── mailbox.py            # An in-memory IMAP mailbox for the tests
+│   ├── test_replies.py / test_reply_service.py / test_wishes.py / test_wish_desk.py
 │   ├── test_main.py          # Pins that the default run never sends email
 │   ├── test_gui_controller.py  # The window's logic, no display needed
 │   ├── test_gui_app.py       # Tk smoke tests (skipped without a display)
@@ -79,7 +86,7 @@ Pinvisiblefriend/
 - **Two names, one project**: the source package is `invisible_friend` (underscore, under `src/`);
   the distribution is `invisible-friend` (hyphen, in `pyproject.toml`). Don't mix them in imports.
 - **Runtime data lives outside the repo**, in the per-user app folders (`paths.py`): `settings.yaml`
-  and `.env` in the config folder; `draws/<event>.json`, `history/<event>/` and `logs/` in the
+  and `.env` in the config folder; `draws/<event>.json`, `history/<event>/`, `wishes/<event>.json` and `logs/` in the
   data/log folders. A checkout's legacy `config/settings.yaml`, `.env`, `output/` and `logs/` are gitignored
   and copied into the app folder on the first run.
 - `build/`, `dist/` and `*.spec` (PyInstaller) are gitignored.

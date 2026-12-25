@@ -31,6 +31,12 @@ class LoginRejectedError(EmailError):
     pass
 
 
+class MailboxRefusedError(EmailError):
+    """The mail server does not let the sender's account be read over IMAP."""
+
+    pass
+
+
 class ValidationError(InvisibleFriendError):
     """Validation error."""
 

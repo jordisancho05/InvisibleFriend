@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from tkinter import ttk
 
 from invisible_friend.gui.controller import InputError
@@ -270,7 +270,7 @@ class ConfirmDialog(ThemedDialog):
 
 
 class RecipientsDialog(ThemedDialog):
-    """Tick who gets an email. Nobody is ticked at first, so nothing goes out by accident."""
+    """Tick who gets an email. Nobody is ticked at first unless the caller says who."""
 
     MAX_ROWS = 9  # then it scrolls
 
@@ -284,6 +284,8 @@ class RecipientsDialog(ThemedDialog):
         people: list[tuple[str, str, str]],
         confirm: str,
         on_confirm: Callable[[list[str]], object],
+        last_column: str = "",
+        ticked: Iterable[int] = (),
     ) -> None:
         """
         Build the dialog and show it.
@@ -293,10 +295,12 @@ class RecipientsDialog(ThemedDialog):
             people: (name, address, how their last one went) of whoever can be ticked
             confirm: Text of the button that sends
             on_confirm: Called with the ticked names, in the order of `people`
+            last_column: Heading of how the last one went; the test email's by default
+            ticked: Positions in `people` of whoever is ticked from the start
         """
         super().__init__(parent, fonts, catalog, title)
         self.people = people
-        self.ticked: set[int] = set()
+        self.ticked: set[int] = set(ticked)
         self.on_confirm = on_confirm
         self._confirm_text = confirm
         label(self.body, message, fonts, "body", wrap=600).pack(fill="x")
@@ -316,7 +320,7 @@ class RecipientsDialog(ThemedDialog):
                 ("tick", "", 44),
                 ("name", self.t("gui.col_name"), 170),
                 ("email", self.t("gui.col_email"), 260),
-                ("check", self.t("gui.col_check"), 160),
+                ("check", last_column or self.t("gui.col_check"), 160),
             ],
             height=min(self.MAX_ROWS, len(people)),
         )

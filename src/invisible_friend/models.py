@@ -130,6 +130,14 @@ class GiftDetails:
         return this_year if this_year < today else self._exchange_in(today.year - 1)
 
 
+@dataclass(frozen=True)
+class Wish:
+    """What somebody would like to get, as the person who gives to them will read it."""
+
+    state: str  # "ideas", "unsure" (they do not know what to ask for) or "none" (no answer)
+    texts: tuple[str, ...] = ()  # in their own words, in the order they wrote them
+
+
 # An event id names a folder (its history), so it is kept to a safe slug.
 EVENT_ID_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -164,6 +172,8 @@ class EventData:
     continues: str | None = None
     # Whether a new draw avoids the pairs of the earlier ones, besides the restrictions.
     avoid_past_draws: bool = True
+    # Whether people are asked by email what they would like before the draw.
+    ask_wishes: bool = False
 
     @property
     def players(self) -> list[Person]:

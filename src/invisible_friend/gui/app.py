@@ -20,7 +20,12 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import ttk
 
-from invisible_friend.exceptions import EmailError, LoginRejectedError, ServerUnreachableError
+from invisible_friend.exceptions import (
+    EmailError,
+    LoginRejectedError,
+    MailboxRefusedError,
+    ServerUnreachableError,
+)
 from invisible_friend.gui.controller import (
     BatchResult,
     EventSummary,
@@ -53,6 +58,7 @@ from invisible_friend.gui.widgets import (
     table,
 )
 from invisible_friend.gui.widgets import gift_icon as make_gift_icon
+from invisible_friend.gui.wish_view import WishView
 from invisible_friend.history import DrawRecord
 from invisible_friend.i18n import Catalog, available_languages
 from invisible_friend.paths import app_paths, migrate_legacy_files
@@ -63,14 +69,17 @@ from invisible_friend.utils.logger import configure_logging, get_logger
 logger = get_logger(__name__)
 
 APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
-VIEWS = ("events", "people", "restrictions", "gift", "sender", "draw", "history", "settings")
+VIEWS = (
+    "events", "people", "restrictions", "gift", "wishes", "sender", "draw", "history", "settings",
+)  # fmt: skip
 # The views that show and edit the open event (the others are shared by all events).
-EVENT_VIEWS = frozenset({"people", "restrictions", "gift", "draw", "history"})
+EVENT_VIEWS = frozenset({"people", "restrictions", "gift", "wishes", "draw", "history"})
 ICONS = {
     "events": "✦",
     "people": "☃",
     "restrictions": "⛔",
     "gift": "★",
+    "wishes": "♥",
     "sender": "✉",
     "draw": "⚄",
     "history": "⌛",
@@ -111,6 +120,7 @@ class SantaApp:
         self.wait_notice: ThemedDialog | None = None
         self.records: list[DrawRecord] = []
         self.history_index = 0
+        self.wishes = WishView(self)
 
         self.header = ChristmasHeader(root, self.fonts, "", "")
         self.header.pack(fill="x")
@@ -259,6 +269,8 @@ class SantaApp:
             return self.t("errors.login_rejected")
         if isinstance(error, ServerUnreachableError):
             return self.t("errors.offline")
+        if isinstance(error, MailboxRefusedError):
+            return self.t("wishes.error_mailbox")
         if isinstance(error, EmailError):
             return self.t("gui.send_failed", error=error)
         logger.exception("Unexpected error in the window", exc_info=error)
@@ -816,7 +828,10 @@ class SantaApp:
         mark.grid(row=0, column=0, padx=(0, SPACING["md"]))
 
         words = tk.Frame(row, bg=PALETTE["surface"])
-        words.grid(row=0, column=1, sticky="we", pady=SPACING["sm"])
+        # With the optional step of the ideas, six rows have to fit in a small window.
+        words.grid(
+            row=0, column=1, sticky="we", pady=SPACING["xs" if len(self.steps) > 5 else "sm"]
+        )
         label(words, self.t(f"gui.step_{step.id}"), self.fonts, "section", "text", "surface").pack(
             fill="x"
         )
@@ -856,6 +871,9 @@ class SantaApp:
                 add("gui.test_email_all", self.ask_test_emails, "gold"),
                 add("gui.test_email_some", self.pick_test_emails),
             ]
+        elif step.id == "wishes":
+            kind = "gold" if step.state == "missing" else "secondary"
+            add("gui.nav_wishes", self._goto("wishes"), kind)
         else:
             self._send_buttons(add, step)
 
@@ -908,6 +926,13 @@ class SantaApp:
             heading=self.t("gui.email_preview_subject", subject=subject),
         )  # fmt: skip
 
+    # -- ideas ---------------------------------------------------------------
+
+    def view_wishes(self, parent: tk.Frame) -> None:
+        self.wishes.build(parent)
+
+    # -- the real delivery ---------------------------------------------------
+
     def ask_send(self) -> ConfirmDialog | None:
         event = self.controller.data.event
         if not self.controller.has_credentials():
@@ -929,14 +954,23 @@ class SantaApp:
                 ),
                 self.t("gui.yes_again"), self.start_send,
             )  # fmt: skip
+        if self.wishes.desk.to_read():
+            self.wishes.read_before_send()  # it asks to confirm afterwards
+            return None
+        return self.confirm_send()
+
+    def confirm_send(self, note: str = "") -> ConfirmDialog:
+        """The last question before the real delivery; `note` is added to it."""
+        event = self.controller.data.event
+        message = self.t(
+            "gui.confirm_send",
+            event=event.name,
+            count=len(event.players),
+            sender=mask_email(self.controller.sender() or ""),
+        )
         return ConfirmDialog(
             self.root, self.fonts, self.catalog, self.t("gui.confirm_send_title"),
-            self.t(
-                "gui.confirm_send",
-                event=event.name,
-                count=len(event.players),
-                sender=mask_email(self.controller.sender() or ""),
-            ),
+            f"{message}\n\n{note}" if note else message,
             self.t("gui.yes_send"), self.start_send,
         )  # fmt: skip
 
@@ -1245,7 +1279,7 @@ class SantaApp:
             if kind == "progress" and isinstance(payload, tuple):
                 done, total = payload
                 if self.progress is not None:
-                    self.progress.configure(value=done)
+                    self.progress.configure(value=done, maximum=max(total, 1))
                 self.say(self.t(self.progress_key, done=done, total=total))
                 continue
             self.set_busy(False)
@@ -1261,10 +1295,13 @@ class SantaApp:
                     ok=False,
                 )
             else:
-                if self.view in ("draw", "history"):
+                if self.view in ("draw", "history", "wishes"):
                     self.refresh()  # part of the delivery may have gone out
                 self.say(self.explain(payload), ok=False)
                 self.message(self.explain(payload))
+            return
+        if kind.startswith("wishes_"):
+            self.wishes.finish(kind, payload)
             return
         if kind == "checked":
             self.say(self.t("gui.account_ok"))
