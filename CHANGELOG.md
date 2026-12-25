@@ -33,8 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them too.
 - **A group that makes the draw impossible is named before drawing**: it can hold at most half of the
   people taking part.
+- **Paste a list of participants**: *Paste list*, in Participants, opens a box for many people at
+  once, one or several per line: the name, then the address, with spaces, a comma, a semicolon, a
+  colon or a tab between them. The right ones are added; the wrong ones stay in the box with the
+  reason (no name, no address, a malformed address, a name already taken or repeated) to be
+  corrected and tried again.
 
 ### Changed
+- How many people take part is now beside the title of Participants, where the longer row of buttons
+  leaves it room.
 - How many earlier draws are avoided depends on how many people the most restricted person can draw,
   not on how many people take part. With two families of 5 it looked back two draws, which left no
   possible one, so the rule always gave way; now it looks back one. Without groups or restrictions
@@ -43,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   example, with two families of 4.
 - Version 1.3.0 cannot open settings that have groups, or an event with the ideas turned on: it rejects
   their keys. Without them the keys are not written, and settings from 1.3.0 load here as they are.
+
+### Fixed
+- In a low window, the message under the list of participants (*Saved*, or the warning that two
+  people have the same address) was left out of sight.
 
 ## [1.3.0] - 2026-12-24
 

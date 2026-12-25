@@ -8,6 +8,7 @@ share the same settings.
 ## 🌟 Features
 
 ✅ **Christmas window** - Tkinter app with a guided tour, separate windows to add people, restrictions and groups
+✅ **Paste a list** - Add everybody at once from a chat, a spreadsheet or an email; what is wrong stays there with the reason
 ✅ **Events** - Several Secret Santas (Christmas, Epiphany...), each with its own people, restrictions, groups, gift and history
 ✅ **Who takes part** - Leave someone out of one draw without deleting them or their restrictions
 ✅ **Fair, valid draw** - One single cycle: everyone gives once and receives once, nobody draws themselves
@@ -74,7 +75,7 @@ invisible-friend-gui             # script installed by pip (no console window on
 | Section | What it is for |
 |---------|----------------|
 | **Events** | Separate Secret Santas (Christmas, Epiphany...): create one empty or as a copy of another, open, rename, delete (with its history) |
-| **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows. Shows how the last test email to each one went |
+| **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows, or [paste a whole list](#pasting-a-list). Shows how the last test email to each one went |
 | **Restrictions** | Who must not draw each other (both ways): single pairs, or whole **groups** such as a family. Also the switch *Do not repeat pairs from earlier draws* |
 | **Gift** | Exchange day and month, minimum and optional maximum budget, with a preview of the email lines |
 | **Ideas** | Optional, with a switch per event: ask everyone by email what they would like, send a reminder, read the replies, and check or correct them before the draw |
@@ -93,6 +94,26 @@ people with the same email address, because whoever reads it would see both resu
 The draw is saved in the history before the first email goes out. If the delivery is cut short
 (the connection drops, the computer turns off), **do not send again**: open History, see who is
 missing and resend them the same draw.
+
+### Pasting a list
+
+*Paste list*, in Participants, adds many people at once. Write or paste one per line: first the name,
+which may have several words, and then the address. Between the two there may be spaces, a comma, a
+semicolon, a colon or a tab:
+
+```text
+Ana   ana@example.com
+Luis Juan Fernandez, luis@example.com
+Marta Gomez: marta@example.com / Leo; leo@example.com
+```
+
+Several people may share a line, as in the last one; ` / ` always separates people. The numbers or
+bullets of a list, quotes and `Ana <ana@example.com>` are understood too.
+
+The right ones are added when you press *Add*. The wrong ones stay in the box, each with its reason:
+no name, no address, an address that is not valid, or a name that is already in the event or twice
+in the list. Correct them and press *Add* again. Two people may have the same address, with the usual
+warning.
 
 ### Groups
 
@@ -363,10 +384,11 @@ turns that skip into a failure.
 | **replies** | What somebody wrote in a reply (no quoted text or signature), and whether it is an idea or an "I don't know" |
 | **WishStore** | Who was asked for ideas, what they answered and the organiser's corrections, per event |
 | **EmailTemplate** | The email body, built from the language catalogues in `locales/` |
+| **people_list** | Reads the names and addresses in a pasted text, and says what is wrong with the rest |
 | **i18n** | Spanish and English texts for the window and the emails |
 | **DrawHistory** | One dated record per real send and event, per-person delivery, pruned after a year (later if the next draw has to avoid it) |
 | **InvisibleFriendApp** | The command line's flow; `deliver()` sends and archives for both front ends |
-| **gui** | `controller` and `wish_desk` (all the logic, no Tk) + `app`, `wish_view`, `dialogs`, `tour`, `widgets`, `theme` |
+| **gui** | `controller` and `wish_desk` (all the logic, no Tk) + `app`, `wish_view`, `dialogs`, `groups_dialog`, `paste_dialog`, `tour`, `widgets`, `theme` |
 
 All failures derive from `InvisibleFriendError` (`ConfigError`, `ValidationError`,
 `AssignmentError`, `EmailError` and their subclasses), so they can be caught at once.

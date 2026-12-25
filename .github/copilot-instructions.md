@@ -82,6 +82,8 @@ ruff check . ; mypy src           # lint + types
 - `wishes.py` — `WishStore` (`wishes/<id>.json`: who was asked, replies, corrections),
   `wishes_for_draw()` (`None` = the emails say nothing about ideas), `prune_wishes()`.
 - `templates/email_template.py` + `i18n.py` + `locales/` — email copy and window texts, ES/EN.
+- `people_list.py` — `read_people()`: the people in a pasted text, and what is wrong with the rest;
+  it never guesses a pairing and never logs the text.
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
   delivery, resend updates, `current(gift)`, `previous()` / `previous_draws()` (what a new draw
   avoids), pruned after a year unless the next draw needs them.
@@ -90,7 +92,7 @@ ruff check . ; mypy src           # lint + types
   a second draw for the same exchange needs `--again`) + CLI. Builds the draw's rules from
   `forbidden_pairs()` and refuses an oversized group by name.
 - `gui/` — `controller.py` and `wish_desk.py` (all logic, no Tk), `app.py`, `wish_view.py`, `dialogs.py`,
-  `groups_dialog.py`, `tour.py`, `widgets.py`, `theme.py`.
+  `groups_dialog.py`, `paste_dialog.py`, `tour.py`, `widgets.py`, `theme.py`.
 
 ## Conventions
 - Read config from `Config` / `GuiController`, not scattered `os.getenv`. New code logs via

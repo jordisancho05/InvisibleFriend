@@ -44,6 +44,7 @@ from invisible_friend.models import (
     unique_id,
 )
 from invisible_friend.paths import AppPaths
+from invisible_friend.people_list import PeopleList, read_people
 from invisible_friend.services.email_service import EmailService
 from invisible_friend.services.secret_santa import GUESSABLE_OPTIONS, Overlap
 from invisible_friend.templates.email_template import EmailTemplate
@@ -219,6 +220,23 @@ class GuiController:
         self.data.participants.append(person)
         self._draw_changed()
         return person
+
+    def add_people(self, text: str) -> PeopleList:
+        """Add everyone a pasted text gets right, saving once; the rest comes back with why."""
+        participants = self.data.participants
+        pasted = read_people(text, [person.name for person in participants])
+        if not pasted.people and not pasted.wrong:
+            raise InputError("paste.empty")
+        if pasted.people:
+            count = len(participants)
+            participants.extend(pasted.people)
+            try:
+                self._draw_changed()
+            except InputError:
+                # Out again, or trying once more would find every name taken.
+                del participants[count:]
+                raise
+        return pasted
 
     def update_person(
         self, old_name: str, name: str, email: str, active: bool | None = None
