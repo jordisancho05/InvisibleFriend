@@ -6,7 +6,7 @@ is what the participants actually read.
 
 import pytest
 
-from invisible_friend.models import GiftDetails
+from invisible_friend.models import GiftDetails, Wish
 from invisible_friend.templates.email_template import EmailTemplate
 
 
@@ -131,6 +131,60 @@ def test_body_has_no_leading_indentation() -> None:
     indented = [line for line in body.splitlines() if line != line.lstrip()]
 
     assert indented == [], f"these lines reach the participant indented: {indented}"
+
+
+def test_the_ideas_go_right_after_the_name_in_their_own_words() -> None:
+    """Every message, in order: a change of mind only makes sense after what it changes."""
+    wish = Wish("ideas", ("Una bufanda\n\n- roja", "Al final mejor una novela"))
+
+    body = EmailTemplate.render_body("Alice", "Bob", wish=wish)
+
+    assert (
+        "Tu amigo invisible es: Bob\n"
+        "\n"
+        "Esto es lo que ha pedido Bob:\n"
+        "\n"
+        "    Una bufanda\n"
+        "\n"
+        "    - roja\n"
+        "\n"
+        "Después escribió:\n"
+        "\n"
+        "    Al final mejor una novela\n"
+        "\n"
+        "Recuerda:\n"
+    ) in body
+
+
+def test_not_knowing_and_not_answering_are_told_apart() -> None:
+    """One left it to the giver; from the other nothing was heard."""
+    unsure = EmailTemplate.render_body("Alice", "Bob", wish=Wish("unsure", ("Ni idea",)))
+    silent = EmailTemplate.render_body("Alice", "Bob", wish=Wish("none"), language="en")
+
+    assert "Bob no tiene claro qué pedir" in unsure
+    assert "    Ni idea\n" in unsure
+    assert "Bob" in silent.split("Your Secret Santa")[-1]
+    assert silent != EmailTemplate.render_body("Alice", "Bob", language="en")
+
+
+@pytest.mark.parametrize("language", ["es", "en"])
+def test_the_request_and_the_reminder_ask_to_reply(language: str) -> None:
+    """Two emails that can be told apart, with the code in the subject and the exchange."""
+    subjects = [
+        EmailTemplate.wishes_subject("BCDFGH-7", reminder, language) for reminder in (False, True)
+    ]
+    bodies = [
+        EmailTemplate.render_wishes_body("Alice", GiftDetails(6, 1, 20, 40), reminder, language)
+        for reminder in (False, True)
+    ]
+
+    assert len(set(subjects)) == len(set(bodies)) == 2
+    assert all("(BCDFGH-7)" in subject for subject in subjects)
+    for body in bodies:
+        assert "Alice" in body
+        assert "20" in body and "40" in body
+        assert "{" not in body
+        assert "wishes." not in body and "email." not in body
 
 
 def test_the_html_variant_is_gone() -> None:

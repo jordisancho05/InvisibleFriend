@@ -31,6 +31,12 @@ class LoginRejectedError(EmailError):
     pass
 
 
+class MailboxRefusedError(EmailError):
+    """The mail server does not let the sender's account be read over IMAP."""
+
+    pass
+
+
 class ValidationError(InvisibleFriendError):
     """Validation error."""
 
@@ -51,5 +57,17 @@ class ImpossibleDrawError(AssignmentError):
 
 class AlreadySentError(InvisibleFriendError):
     """This exchange's draw already went out: a second one would contradict it."""
+
+    pass
+
+
+class WishesUnreadableError(InvisibleFriendError):
+    """The file with the gift ideas is there but cannot be read: maybe only for now."""
+
+    pass
+
+
+class WishesDamagedError(WishesUnreadableError):
+    """The file with the gift ideas can be read, but what it says makes no sense."""
 
     pass

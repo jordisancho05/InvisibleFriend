@@ -20,7 +20,14 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import ttk
 
-from invisible_friend.exceptions import EmailError, LoginRejectedError, ServerUnreachableError
+from invisible_friend.exceptions import (
+    EmailError,
+    InvisibleFriendError,
+    LoginRejectedError,
+    MailboxRefusedError,
+    ServerUnreachableError,
+    WishesUnreadableError,
+)
 from invisible_friend.gui.controller import (
     BatchResult,
     EventSummary,
@@ -28,6 +35,7 @@ from invisible_friend.gui.controller import (
     InputError,
     SendResult,
     Step,
+    ideas_problem,
     mask_email,
 )
 from invisible_friend.gui.dialogs import (
@@ -40,6 +48,8 @@ from invisible_friend.gui.dialogs import (
     TextDialog,
     ThemedDialog,
 )
+from invisible_friend.gui.groups_dialog import GroupDialog
+from invisible_friend.gui.paste_dialog import PasteDialog
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts, apply_ttk_styles, ui_scale
 from invisible_friend.gui.tour import GuidedTour
 from invisible_friend.gui.widgets import (
@@ -53,9 +63,12 @@ from invisible_friend.gui.widgets import (
     table,
 )
 from invisible_friend.gui.widgets import gift_icon as make_gift_icon
+from invisible_friend.gui.wish_view import WishView
 from invisible_friend.history import DrawRecord
 from invisible_friend.i18n import Catalog, available_languages
+from invisible_friend.models import Group
 from invisible_friend.paths import app_paths, migrate_legacy_files
+from invisible_friend.people_list import PeopleList
 from invisible_friend.services.secret_santa import Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.logger import configure_logging, get_logger
@@ -63,14 +76,17 @@ from invisible_friend.utils.logger import configure_logging, get_logger
 logger = get_logger(__name__)
 
 APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
-VIEWS = ("events", "people", "restrictions", "gift", "sender", "draw", "history", "settings")
+VIEWS = (
+    "events", "people", "restrictions", "gift", "wishes", "sender", "draw", "history", "settings",
+)  # fmt: skip
 # The views that show and edit the open event (the others are shared by all events).
-EVENT_VIEWS = frozenset({"people", "restrictions", "gift", "draw", "history"})
+EVENT_VIEWS = frozenset({"people", "restrictions", "gift", "wishes", "draw", "history"})
 ICONS = {
     "events": "✦",
     "people": "☃",
     "restrictions": "⛔",
     "gift": "★",
+    "wishes": "♥",
     "sender": "✉",
     "draw": "⚄",
     "history": "⌛",
@@ -111,6 +127,7 @@ class SantaApp:
         self.wait_notice: ThemedDialog | None = None
         self.records: list[DrawRecord] = []
         self.history_index = 0
+        self.wishes = WishView(self)
 
         self.header = ChristmasHeader(root, self.fonts, "", "")
         self.header.pack(fill="x")
@@ -212,8 +229,11 @@ class SantaApp:
 
     # -- shared pieces -------------------------------------------------------
 
-    def heading(self, parent: tk.Misc, title_key: str, help_key: str) -> None:
-        """The view's title and help; a view of the open event also names the event."""
+    def heading(self, parent: tk.Misc, title_key: str, help_key: str) -> tk.Frame:
+        """The view's title and help; a view of the open event also names the event.
+
+        Returns the row of the title, for whatever else goes in it.
+        """
         row = tk.Frame(parent, bg=PALETTE["bg"])
         row.pack(fill="x")
         label(row, self.t(title_key), self.fonts, "title", "gold").pack(side="left")
@@ -227,6 +247,7 @@ class SantaApp:
         label(parent, self.t(help_key), self.fonts, "body", "text_muted", wrap=WRAP).pack(
             fill="x", pady=(SPACING["xs"], SPACING["md"])
         )
+        return row
 
     def toolbar(self, parent: tk.Misc) -> tk.Frame:
         bar = tk.Frame(parent, bg=PALETTE["bg"])
@@ -259,6 +280,10 @@ class SantaApp:
             return self.t("errors.login_rejected")
         if isinstance(error, ServerUnreachableError):
             return self.t("errors.offline")
+        if isinstance(error, MailboxRefusedError):
+            return self.t("wishes.error_mailbox")
+        if isinstance(error, WishesUnreadableError):
+            return self.t(ideas_problem(error))
         if isinstance(error, EmailError):
             return self.t("gui.send_failed", error=error)
         logger.exception("Unexpected error in the window", exc_info=error)
@@ -408,21 +433,27 @@ class SantaApp:
     # -- participants --------------------------------------------------------
 
     def view_people(self, parent: tk.Frame) -> None:
-        self.heading(parent, "gui.people_title", "gui.people_help")
+        title = self.heading(parent, "gui.people_title", "gui.people_help")
         people = self.controller.data.participants
         bar = self.toolbar(parent)
         self.button(bar, f"+  {self.t('gui.add_person')}", self.add_person, "primary").pack(
             side="left"
         )
         for text, command in (
+            (f"≡  {self.t('paste.button')}", self.paste_people),
             (f"✎  {self.t('gui.edit_person')}", self.edit_person),
             (f"☑  {self.t('gui.toggle_active')}", self.toggle_person),
             (f"✖  {self.t('gui.remove')}", self.remove_person),
         ):
             self.button(bar, text, command).pack(side="left", padx=(SPACING["sm"], 0))
-        self.people_count = label(bar, "", self.fonts, "section", "gold")
-        self.people_count.pack(side="right")
+        # Beside the title: the toolbar has no room left for it at the minimum size.
+        self.people_count = label(title, "", self.fonts, "section", "gold")
+        self.people_count.pack(side="left", padx=(SPACING["md"], 0))
         self._count_people()
+        # Packed before the list, from the bottom up: in a low window the list gives
+        # up its height, never the message below it.
+        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
+        self.status.pack(side="bottom", fill="x", pady=(SPACING["sm"], 0))
         self.people_tree = table(
             parent,
             [
@@ -443,8 +474,6 @@ class SantaApp:
         self.people_tree.bind("<ButtonRelease-1>", self._people_click)
         self.people_tree.bind("<space>", lambda _event: self.toggle_person())
         self.people_tree.bind("<Delete>", lambda _event: self.remove_person())
-        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
-        self.status.pack(fill="x", pady=(SPACING["sm"], 0))
 
     def _person_row(self, index: int) -> tuple[str, str, str, str]:
         person = self.controller.data.participants[index]
@@ -517,6 +546,29 @@ class SantaApp:
 
         return PersonDialog(self.root, self.fonts, self.catalog, submit)
 
+    def paste_people(self) -> PasteDialog:
+        """Add many at once; the window stays open while something needs correcting."""
+        added: list[str] = []  # by every try made in the same window
+
+        def submit(text: str) -> PeopleList:
+            pasted = self.controller.add_people(text)
+            if pasted.people:
+                added.extend(person.name for person in pasted.people)
+                self.refresh()
+                self._say_people_added(added)
+            return pasted
+
+        return PasteDialog(self.root, self.fonts, self.catalog, submit)
+
+    def _say_people_added(self, names: list[str]) -> None:
+        """Confirm how many, and point out the addresses that several people have."""
+        texts = [self.t("paste.added", count=len(names))]
+        for group in self.controller.data.event.shared_addresses():
+            if not set(group).isdisjoint(names):
+                name, *others = group
+                texts.append(self.t("gui.saved_shared", name=name, others=", ".join(others)))
+        self.say("\n".join(texts), ok=len(texts) == 1)
+
     def edit_person(self) -> PersonDialog | None:
         index = self.selected_index(self.people_tree)
         if index is None:
@@ -550,30 +602,55 @@ class SantaApp:
     def view_restrictions(self, parent: tk.Frame) -> None:
         self.heading(parent, "gui.restrictions_title", "gui.restrictions_help")
         pairs = self.controller.data.restrictions
+        groups = self.controller.data.event.groups
         bar = self.toolbar(parent)
         self.button(
             bar, f"+  {self.t('gui.add_restriction')}", self.add_restriction, "primary"
         ).pack(side="left")
-        self.button(bar, f"✖  {self.t('gui.remove')}", self.remove_restriction).pack(
-            side="left", padx=(SPACING["sm"], 0)
-        )
-        label(
-            bar, self.t("gui.restrictions_count", count=len(pairs)), self.fonts, "section", "gold"
-        ).pack(side="right")
+        for text, command in (
+            (f"+  {self.t('groups.add')}", self.add_group),
+            (f"✎  {self.t('groups.edit')}", self.edit_group),
+            (f"✖  {self.t('gui.remove')}", self.remove_restriction),
+        ):
+            self.button(bar, text, command).pack(side="left", padx=(SPACING["sm"], 0))
+        if groups:  # in two lines: beside the four buttons there is no room for one
+            text = self.t("groups.count", groups=len(groups), restrictions=len(pairs))
+            count = label(bar, text, self.fonts, "small", "gold")
+        else:
+            text = self.t("gui.restrictions_count", count=len(pairs))
+            count = label(bar, text, self.fonts, "section", "gold")
+        count.pack(side="right")
         # Packed before the list, from the bottom up: in a low window the list
         # gives up its height, never the switch below it.
-        self.status = label(parent, "", self.fonts, "small", "green_text")
+        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
         self.status.pack(side="bottom", fill="x", pady=(SPACING["sm"], 0))
         self._past_draws_option(parent)
-        self.restriction_tree = table(parent, [("pair", self.t("gui.col_pair"), 520)])
-        if not pairs:
+        self.restriction_tree = table(
+            parent,
+            [
+                ("rule", self.t("groups.col_rule"), 170),
+                ("people", self.t("groups.col_members"), 480),
+            ],
+        )
+        if not pairs and not groups:
             empty_hint(self.restriction_tree, self.t("gui.restrictions_empty"), self.fonts)
-        for index, (first, second) in enumerate(pairs):
+        # The groups first, then the pairs, numbered in one go: see `selected_group`.
+        rows = [
+            (
+                group.name,
+                self.t(
+                    "groups.row_members", count=len(group.members), names=", ".join(group.members)
+                ),
+            )
+            for group in groups
+        ] + [(self.t("gui.col_pair"), f"{first}   ↔   {second}") for first, second in pairs]
+        for index, row in enumerate(rows):
             self.restriction_tree.insert(
-                "", "end", iid=str(index), values=(f"{first}   ↔   {second}",),
-                tags=("odd" if index % 2 else "even",),
-            )  # fmt: skip
+                "", "end", iid=str(index), values=row, tags=("odd" if index % 2 else "even",)
+            )
         self.restriction_tree.bind("<Delete>", lambda _event: self.remove_restriction())
+        self.restriction_tree.bind("<Double-1>", lambda _event: self._rule_double_click())
+        self._say_group_problem()
 
     def _past_draws_option(self, parent: tk.Frame) -> None:
         """The switch of the other rule about who can draw whom: not repeating earlier draws."""
@@ -606,13 +683,78 @@ class SantaApp:
 
         return RestrictionDialog(self.root, self.fonts, self.catalog, names, submit)
 
-    def remove_restriction(self) -> None:
+    def remove_restriction(self) -> ConfirmDialog | None:
+        """Remove the selected row: a pair at once, a group (more work to redo) after asking."""
         index = self.selected_index(self.restriction_tree)
         if index is None:
             self.message(self.t("gui.select_restriction_first"))
-            return
-        first, second = self.controller.data.restrictions[index]
-        self.attempt(lambda: self.controller.remove_restriction(first, second))
+            return None
+        group = self.selected_group()
+        if group is not None:
+            return self.ask_remove_group(group)
+        pairs = self.controller.data.restrictions
+        first, second = pairs[index - len(self.controller.data.event.groups)]
+        if self.attempt(lambda: self.controller.remove_restriction(first, second)):
+            self._say_group_problem()
+        return None
+
+    # -- groups --------------------------------------------------------------
+
+    def selected_group(self) -> Group | None:
+        """The group selected in the list, whose first rows are the groups."""
+        index = self.selected_index(self.restriction_tree)
+        groups = self.controller.data.event.groups
+        return groups[index] if index is not None and index < len(groups) else None
+
+    def _rule_double_click(self) -> None:
+        if self.selected_group() is not None:
+            self.edit_group()
+
+    def _say_group_problem(self) -> None:
+        """Warn, as soon as it happens, that a group leaves no possible draw."""
+        problem = self.controller.group_problem()
+        if problem is not None:
+            self.say(self.t(problem.key, **problem.values), ok=False)
+
+    def _group_dialog(
+        self, submit: Callable[[str, list[str]], object], group: Group | None = None
+    ) -> GroupDialog:
+        def save(name: str, members: list[str]) -> None:
+            submit(name, members)
+            self.refresh()
+            self.say(self.t("gui.saved"))
+            self._say_group_problem()
+
+        people = [person.name for person in self.controller.data.participants]
+        return GroupDialog(self.root, self.fonts, self.catalog, people, save, group)
+
+    def add_group(self) -> GroupDialog | None:
+        if len(self.controller.data.participants) < 2:
+            self.message(self.t("errors.not_enough_people"))
+            return None
+        return self._group_dialog(self.controller.add_group)
+
+    def edit_group(self) -> GroupDialog | None:
+        group = self.selected_group()
+        if group is None:
+            self.message(self.t("groups.select_first"))
+            return None
+        old_name = group.name
+        return self._group_dialog(
+            lambda name, members: self.controller.update_group(old_name, name, members), group
+        )
+
+    def ask_remove_group(self, group: Group) -> ConfirmDialog:
+        name = group.name
+
+        def remove() -> None:
+            if self.attempt(lambda: self.controller.remove_group(name)):
+                self._say_group_problem()
+
+        return ConfirmDialog(
+            self.root, self.fonts, self.catalog, self.t("gui.confirm_title"),
+            self.t("groups.confirm_remove", name=name), self.t("gui.yes_remove"), remove,
+        )  # fmt: skip
 
     # -- gift ----------------------------------------------------------------
 
@@ -816,7 +958,10 @@ class SantaApp:
         mark.grid(row=0, column=0, padx=(0, SPACING["md"]))
 
         words = tk.Frame(row, bg=PALETTE["surface"])
-        words.grid(row=0, column=1, sticky="we", pady=SPACING["sm"])
+        # With the optional step of the ideas, six rows have to fit in a small window.
+        words.grid(
+            row=0, column=1, sticky="we", pady=SPACING["xs" if len(self.steps) > 5 else "sm"]
+        )
         label(words, self.t(f"gui.step_{step.id}"), self.fonts, "section", "text", "surface").pack(
             fill="x"
         )
@@ -840,8 +985,9 @@ class SantaApp:
 
         if step.id in ("people", "sender"):
             missing = step.state == "missing"
+            view = "restrictions" if step.key == "groups.too_big" else step.id
             add(
-                "gui.step_complete" if missing else "gui.step_change", self._goto(step.id),
+                "gui.step_complete" if missing else "gui.step_change", self._goto(view),
                 "gold" if missing else "secondary",
             )  # fmt: skip
         elif step.id == "test_draw":
@@ -856,6 +1002,9 @@ class SantaApp:
                 add("gui.test_email_all", self.ask_test_emails, "gold"),
                 add("gui.test_email_some", self.pick_test_emails),
             ]
+        elif step.id == "wishes":
+            kind = "gold" if step.state == "missing" else "secondary"
+            add("gui.nav_wishes", self._goto("wishes"), kind)
         else:
             self._send_buttons(add, step)
 
@@ -900,13 +1049,20 @@ class SantaApp:
     def show_email_preview(self) -> TextDialog | None:
         try:
             subject, body = self.controller.preview_email()
-        except InputError as e:
+        except InvisibleFriendError as e:
             self.message(self.explain(e))
             return None
         return TextDialog(
             self.root, self.fonts, self.catalog, self.t("gui.email_preview_title"), body,
             heading=self.t("gui.email_preview_subject", subject=subject),
         )  # fmt: skip
+
+    # -- ideas ---------------------------------------------------------------
+
+    def view_wishes(self, parent: tk.Frame) -> None:
+        self.wishes.build(parent)
+
+    # -- the real delivery ---------------------------------------------------
 
     def ask_send(self) -> ConfirmDialog | None:
         event = self.controller.data.event
@@ -915,6 +1071,10 @@ class SantaApp:
             return None
         if len(event.players) < 2:
             self.message(self.t("errors.not_enough_people"))
+            return None
+        problem = self.controller.group_problem()
+        if problem is not None:
+            self.message(self.explain(problem))
             return None
         sent = self.controller.current_draw()
         if sent is not None:
@@ -929,14 +1089,23 @@ class SantaApp:
                 ),
                 self.t("gui.yes_again"), self.start_send,
             )  # fmt: skip
+        if self.wishes.desk.to_read():
+            self.wishes.read_before_send()  # it asks to confirm afterwards
+            return None
+        return self.confirm_send()
+
+    def confirm_send(self, note: str = "") -> ConfirmDialog:
+        """The last question before the real delivery; `note` is added to it."""
+        event = self.controller.data.event
+        message = self.t(
+            "gui.confirm_send",
+            event=event.name,
+            count=len(event.players),
+            sender=mask_email(self.controller.sender() or ""),
+        )
         return ConfirmDialog(
             self.root, self.fonts, self.catalog, self.t("gui.confirm_send_title"),
-            self.t(
-                "gui.confirm_send",
-                event=event.name,
-                count=len(event.players),
-                sender=mask_email(self.controller.sender() or ""),
-            ),
+            f"{message}\n\n{note}" if note else message,
             self.t("gui.yes_send"), self.start_send,
         )  # fmt: skip
 
@@ -1245,7 +1414,7 @@ class SantaApp:
             if kind == "progress" and isinstance(payload, tuple):
                 done, total = payload
                 if self.progress is not None:
-                    self.progress.configure(value=done)
+                    self.progress.configure(value=done, maximum=max(total, 1))
                 self.say(self.t(self.progress_key, done=done, total=total))
                 continue
             self.set_busy(False)
@@ -1261,10 +1430,13 @@ class SantaApp:
                     ok=False,
                 )
             else:
-                if self.view in ("draw", "history"):
+                if self.view in ("draw", "history", "wishes"):
                     self.refresh()  # part of the delivery may have gone out
                 self.say(self.explain(payload), ok=False)
                 self.message(self.explain(payload))
+            return
+        if kind.startswith("wishes_"):
+            self.wishes.finish(kind, payload)
             return
         if kind == "checked":
             self.say(self.t("gui.account_ok"))

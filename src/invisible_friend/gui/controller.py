@@ -25,6 +25,8 @@ from invisible_friend.exceptions import (
     ConfigError,
     ImpossibleDrawError,
     InvisibleFriendError,
+    WishesDamagedError,
+    WishesUnreadableError,
 )
 from invisible_friend.history import (
     Delivery,
@@ -38,16 +40,19 @@ from invisible_friend.models import (
     ConfigData,
     EventData,
     GiftDetails,
+    Group,
     Person,
     is_valid_email,
     unique_id,
 )
 from invisible_friend.paths import AppPaths
+from invisible_friend.people_list import PeopleList, read_people
 from invisible_friend.services.email_service import EmailService
-from invisible_friend.services.secret_santa import GUESSABLE_PLAYERS, Overlap
+from invisible_friend.services.secret_santa import GUESSABLE_OPTIONS, Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import get_logger
+from invisible_friend.wishes import WishStore, prune_wishes, tally, wishes_for_draw
 
 logger = get_logger(__name__)
 
@@ -110,7 +115,7 @@ class AddressCheck:
 class Step:
     """One step of the Draw view: where it stands, and the catalogue text that says so."""
 
-    id: str  # "people", "sender", "test_draw", "test_email" or "send"
+    id: str  # "people", "sender", "test_draw", "test_email", "wishes" or "send"
     state: str  # "done", "todo" (nothing wrong, just not done) or "missing" (needs fixing)
     key: str
     values: dict[str, object] = field(default_factory=dict)
@@ -136,6 +141,12 @@ class Recipient:
     name: str
     email: str
     status: str  # "sent", "failed" or "unknown"
+
+
+def ideas_problem(error: WishesUnreadableError) -> str:
+    """The catalogue key that says why the ideas cannot be read, and what to do."""
+    damaged = isinstance(error, WishesDamagedError)
+    return "wishes.error_damaged" if damaged else "wishes.error_unreadable"
 
 
 def mask_email(address: str) -> str:
@@ -165,11 +176,17 @@ class GuiController:
         # How much that test draw had to repeat the earlier ones.
         self.test_overlap = Overlap.NONE
         prune_all(paths.history_dir, clock)
+        prune_wishes(paths, clock)
 
     @property
     def history(self) -> DrawHistory:
         """The open event's history: each event keeps its own."""
         return DrawHistory(self.paths.event_history_dir(self.data.event.id), self._clock)
+
+    @property
+    def wish_store(self) -> WishStore:
+        """What the open event's people would like: each event keeps its own too."""
+        return WishStore(self.paths.wishes_file(self.data.event.id), self._clock)
 
     # -- persistence ---------------------------------------------------------
 
@@ -212,10 +229,27 @@ class GuiController:
         self._draw_changed()
         return person
 
+    def add_people(self, text: str) -> PeopleList:
+        """Add everyone a pasted text gets right, saving once; the rest comes back with why."""
+        participants = self.data.participants
+        pasted = read_people(text, [person.name for person in participants])
+        if not pasted.people and not pasted.wrong:
+            raise InputError("paste.empty")
+        if pasted.people:
+            count = len(participants)
+            participants.extend(pasted.people)
+            try:
+                self._draw_changed()
+            except InputError:
+                # Out again, or trying once more would find every name taken.
+                del participants[count:]
+                raise
+        return pasted
+
     def update_person(
         self, old_name: str, name: str, email: str, active: bool | None = None
     ) -> Person:
-        """Edit a participant; a rename is carried into their restrictions.
+        """Edit a participant; a rename is carried into their restrictions and groups.
 
         `active=None` keeps whether they take part.
         """
@@ -224,12 +258,17 @@ class GuiController:
         person = self._make_person(
             name, email, replacing=old_name, active=old.active if active is None else active
         )
+        if person.name != old_name:
+            # First of all: if the ideas cannot follow the new name, nothing changes.
+            self.wish_store.rename(old_name, person.name)
         self.data.participants[index] = person
         if person.name != old_name:
             self.data.restrictions = [
                 [person.name if member == old_name else member for member in pair]
                 for pair in self.data.restrictions
             ]
+            for group in self.data.event.groups:
+                group.members = [person.name if m == old_name else m for m in group.members]
         if (person.name, person.active) == (old.name, old.active):
             self._changed()  # just the address: the test draw still holds
         else:
@@ -238,9 +277,18 @@ class GuiController:
         return person
 
     def remove_person(self, name: str) -> None:
-        """Remove a participant together with the restrictions that name them."""
-        del self.data.participants[self._index_of(name)]
+        """Remove a participant together with the restrictions that name them.
+
+        They leave their groups too; a group left with one person goes with them.
+        """
+        index = self._index_of(name)
+        self.wish_store.remove(name)  # first: if it cannot be done, nothing changes
+        del self.data.participants[index]
         self.data.restrictions = [pair for pair in self.data.restrictions if name not in pair]
+        event = self.data.event
+        for group in event.groups:
+            group.members = [member for member in group.members if member != name]
+        event.groups = [group for group in event.groups if len(group.members) >= 2]
         self._draw_changed()
         self._forget_unlisted_addresses()
 
@@ -308,10 +356,73 @@ class GuiController:
         ]
         self._draw_changed()
 
+    # -- groups --------------------------------------------------------------
+
+    def add_group(self, name: str, members: list[str]) -> Group:
+        """Forbid everybody in a group (a family...) from drawing each other."""
+        group = self._make_group(name, members, replacing=None)
+        self.data.event.groups.append(group)
+        self._draw_changed()
+        return group
+
+    def update_group(self, old_name: str, name: str, members: list[str]) -> Group:
+        """Change the name of a group, who is in it, or both."""
+        index = self._group_index(old_name)
+        group = self._make_group(name, members, replacing=old_name)
+        self.data.event.groups[index] = group
+        self._draw_changed()
+        return group
+
+    def remove_group(self, name: str) -> None:
+        """Remove a group; its members stay in the event."""
+        del self.data.event.groups[self._group_index(name)]
+        self._draw_changed()
+
+    def group_problem(self) -> InputError | None:
+        """Why a group leaves no possible draw, to say so before anybody tries one."""
+        event = self.data.event
+        group = event.oversized_group()
+        if group is None:
+            return None
+        return InputError(
+            "groups.too_big",
+            name=group.name,
+            members=len(event.playing_members(group)),
+            players=len(event.players),
+            most=len(event.players) // 2,
+        )
+
+    def _group_index(self, name: str) -> int:
+        for index, group in enumerate(self.data.event.groups):
+            if group.name == name:
+                return index
+        raise InputError("groups.unknown", name=name)
+
+    def _make_group(self, name: str, members: list[str], replacing: str | None) -> Group:
+        name = " ".join(name.split())
+        if not name:
+            raise InputError("groups.name_required")
+        taken = {g.name.casefold() for g in self.data.event.groups if g.name != replacing}
+        if name.casefold() in taken:
+            raise InputError("groups.name_taken", name=name)
+        for member in members:
+            self._index_of(member)  # whoever is not a participant is refused by name
+        listed = [person.name for person in self.data.participants if person.name in members]
+        if len(listed) < 2:
+            raise InputError("groups.members_required")
+        return Group(name, listed)
+
+    # -- earlier draws -------------------------------------------------------
+
     def set_avoid_past_draws(self, avoid: bool) -> None:
         """Turn on or off, for this event, that a draw avoids the earlier ones' pairs."""
         self.data.event.avoid_past_draws = avoid
         self._draw_changed()
+
+    def set_ask_wishes(self, ask: bool) -> None:
+        """Turn on or off, for this event, the optional step that asks for ideas by email."""
+        self.data.event.ask_wishes = ask
+        self._changed()  # it changes the emails, not who can draw whom
 
     def past_draws_note(self) -> tuple[str, dict[str, object]]:
         """What that rule does to the next draw, as a catalogue key and its values."""
@@ -321,8 +432,12 @@ class GuiController:
         count = len(previous_draws(self.data, self.paths, self._clock))
         if not count:
             return "gui.past_draws_none", {}
-        few = len(event.players) <= GUESSABLE_PLAYERS
-        return "gui.past_draws_few" if few else "gui.past_draws_count", {"count": count}
+        if len(event.players) - 1 <= GUESSABLE_OPTIONS:
+            return "gui.past_draws_few", {"count": count}
+        # Plenty of people, but the groups and restrictions leave somebody almost nobody.
+        if event.fewest_options() <= GUESSABLE_OPTIONS:
+            return "groups.past_draws_few", {"count": count}
+        return "gui.past_draws_count", {"count": count}
 
     # -- gift, language ------------------------------------------------------
 
@@ -389,9 +504,9 @@ class GuiController:
 
         Args:
             name: Its name, unique among the events (case-insensitive)
-            copy_from: Id of an event whose people, restrictions and gift details
-                are copied, so a new edition needs no retyping; empty when None. The
-                new event carries on from it: its draws avoid that one's pairs too
+            copy_from: Id of an event whose people, restrictions, groups and gift
+                details are copied, so a new edition needs no retyping; empty when None.
+                The new event carries on from it: its draws avoid that one's pairs too
         """
         name = self._event_name(name, ignore=None)
         source = None if copy_from is None else self._event(copy_from)
@@ -405,6 +520,9 @@ class GuiController:
             gift=source.gift if source else GiftDetails(),
             continues=source.id if source else None,
             avoid_past_draws=source.avoid_past_draws if source else True,
+            # Only the switch: what people asked for was for the other exchange.
+            ask_wishes=source.ask_wishes if source else False,
+            groups=[Group(g.name, list(g.members)) for g in source.groups] if source else [],
         )
         self.data.events.append(event)
         self.data.active_event = event.id
@@ -433,6 +551,7 @@ class GuiController:
         self._changed()
         DrawHistory(self.paths.event_history_dir(event_id), self._clock).clear()
         self.paths.draw_file(event_id).unlink(missing_ok=True)
+        WishStore(self.paths.wishes_file(event_id), self._clock).delete()
         self._forget_unlisted_addresses()
 
     def _event(self, event_id: str) -> EventData:
@@ -507,6 +626,9 @@ class GuiController:
     def _check_drawable(self) -> None:
         if len(self.data.event.players) < 2:
             raise InputError("errors.not_enough_people")
+        problem = self.group_problem()
+        if problem is not None:
+            raise problem
 
     @staticmethod
     def _draw(app: InvisibleFriendApp) -> dict[Person, Person]:
@@ -514,7 +636,10 @@ class GuiController:
         try:
             return app.generate_assignments()
         except ImpossibleDrawError as e:
-            raise InputError("errors.draw_impossible") from e
+            grouped = bool(app.config.event.groups)
+            raise InputError(
+                "groups.draw_impossible" if grouped else "errors.draw_impossible"
+            ) from e
         except AssignmentError as e:
             raise InputError("errors.draw_not_found") from e
 
@@ -534,7 +659,9 @@ class GuiController:
             raise InputError("errors.no_test_draw")
         giver, receiver = next(iter(self.test_draw.items()))
         language = self.data.language
-        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language)
+        wishes = wishes_for_draw(self.data, self.paths, self._clock)
+        wish = None if wishes is None else wishes.get(receiver)
+        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language, wish)
         return EmailTemplate.subject(language), body
 
     def send(self, progress: Callable[[int, int], None] | None = None) -> SendResult:
@@ -550,6 +677,7 @@ class GuiController:
         Raises:
             InputError: If the sender is missing or no draw is possible
             EmailError: If the SMTP session cannot be opened at all (nothing was sent)
+            WishesUnreadableError: If the ideas for the emails cannot be read (the same)
         """
         if not self.has_credentials():
             raise InputError("errors.no_sender")
@@ -576,28 +704,16 @@ class GuiController:
 
     def ready_to_email(self) -> bool:
         """Whether a real delivery has the people and the sender it needs."""
-        return len(self.data.event.players) >= 2 and self.has_credentials()
+        return (
+            len(self.data.event.players) >= 2
+            and self.group_problem() is None
+            and self.has_credentials()
+        )
 
     def draw_steps(self) -> list[Step]:
         """What to do before sending, in order, and how each step stands."""
-        event = self.data.event
-        # Sharing an address is allowed (a family with one mailbox), so it is
-        # pointed out without holding anything up.
-        shared = event.shared_addresses()
         steps = [
-            Step(
-                "people",
-                "done",
-                "gui.step_people_shared" if shared else "gui.step_people_done",
-                {
-                    "active": len(event.players),
-                    "count": len(event.participants),
-                    "restrictions": len(event.restrictions),
-                    "names": "; ".join(", ".join(group) for group in shared),
-                },
-            )
-            if len(event.players) >= 2
-            else Step("people", "missing", "errors.not_enough_people"),
+            self._people_step(),
             Step(
                 "sender",
                 "done",
@@ -610,7 +726,35 @@ class GuiController:
             if self.test_draw
             else Step("test_draw", "todo", "gui.step_test_draw_todo"),
         ]
-        return [*steps, self._test_email_step(), self._send_step()]
+        steps.append(self._test_email_step())
+        if self.data.event.ask_wishes:
+            steps.append(self._wishes_step())
+        return [*steps, self._send_step()]
+
+    def _people_step(self) -> Step:
+        event = self.data.event
+        if len(event.players) < 2:
+            return Step("people", "missing", "errors.not_enough_people")
+        problem = self.group_problem()
+        if problem is not None:
+            return Step("people", "missing", problem.key, problem.values)
+        # Sharing an address is allowed (a family with one mailbox), so it is
+        # pointed out without holding anything up.
+        shared = event.shared_addresses()
+        # The texts that also count the groups, only for an event that has any.
+        section = "groups" if event.groups else "gui"
+        return Step(
+            "people",
+            "done",
+            f"{section}.step_people_shared" if shared else f"{section}.step_people_done",
+            {
+                "active": len(event.players),
+                "count": len(event.participants),
+                "restrictions": len(event.restrictions),
+                "groups": len(event.groups),
+                "names": "; ".join(", ".join(names) for names in shared),
+            },
+        )
 
     def _test_email_step(self) -> Step:
         checks = self.address_checks()
@@ -629,6 +773,30 @@ class GuiController:
                 "test_email", "todo", "gui.step_test_email_some", {**values, "sent": len(tried)}
             )
         return Step("test_email", "done", "gui.step_test_email_done", values)
+
+    def _wishes_step(self) -> Step:
+        """How asking for ideas goes: optional, so answers that never come hold nothing up."""
+        if self.current_draw() is not None:
+            return Step("wishes", "done", "wishes.step_locked")
+        try:
+            found = self.wish_store.current(self.data.gift)
+        except WishesUnreadableError as e:
+            return Step("wishes", "missing", ideas_problem(e))
+        if found is None:
+            return Step("wishes", "todo", "wishes.step_todo")
+        players = self.data.event.players
+        failed = 0
+        for person in players:
+            answers = found.people.get(person.name)
+            sent = answers.last_email(person.email) if answers else None
+            failed += sent is not None and not sent.delivered
+        if failed:
+            values: dict[str, object] = {"failed": failed, "count": len(players)}
+            return Step("wishes", "missing", "wishes.step_failed", values)
+        counts = tally(found.wish(person.name) for person in players)
+        if counts["none"]:
+            return Step("wishes", "todo", "wishes.summary", {**counts})
+        return Step("wishes", "done", "wishes.step_done", {**counts})
 
     def _send_step(self) -> Step:
         sent = self.current_draw()
@@ -773,7 +941,7 @@ class GuiController:
         """
         Send a draw's emails again: the SAME assignment, never a new draw.
 
-        The emails carry the gift details and language the draw was sent with;
+        The emails carry the gift details, ideas and language the draw was sent with;
         the address is each person's current one (see `recipients`).
 
         Args:
@@ -801,6 +969,7 @@ class GuiController:
             emails,
             progress=progress,
             on_delivery=outcomes.__setitem__,
+            wishes=fresh.wishes,
         )
         when = self._clock().replace(microsecond=0)
         self.history.update_deliveries(

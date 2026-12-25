@@ -10,7 +10,7 @@ from invisible_friend.history import (
     prune_all,
     years_before,
 )
-from invisible_friend.models import ConfigData, EventData, GiftDetails, Person
+from invisible_friend.models import ConfigData, EventData, GiftDetails, Person, Wish
 from invisible_friend.paths import app_paths
 
 DRAW = {"Alice": "Bob", "Bob": "Charlie", "Charlie": "Alice"}
@@ -200,6 +200,29 @@ def test_a_resend_updates_the_person_and_recounts_the_totals(tmp_path: Path) -> 
     assert (reread.sent, reread.failed) == (3, 0)
     assert reread.deliveries["Bob"] == Delivery("bob.fixed@example.com", True, later)
     assert reread.assignments == DRAW, "a resend never changes who gives to whom"
+
+
+def test_a_record_keeps_the_ideas_its_emails_carried(tmp_path: Path) -> None:
+    """A resend repeats them; noting how it went must not lose them."""
+    moment = datetime(2026, 12, 20, 18, 0, 0)
+    history = DrawHistory(tmp_path, Clock(moment))
+    wishes = {"Alice": Wish("ideas", ("Té", "y café")), "Bob": Wish("unsure", ("Ni idea",))}
+
+    record = history.archive(DRAW, language="es", wishes=wishes)
+    history.update_deliveries(record, {"Bob": Delivery("bob@example.com", True, moment)})
+
+    assert history.records()[0].wishes == wishes
+
+
+def test_a_draw_without_ideas_does_not_mention_them(tmp_path: Path) -> None:
+    """None (nobody was asked) is not the same as nobody having answered."""
+    history = DrawHistory(tmp_path, Clock(datetime(2026, 12, 20)))
+
+    plain = history.archive(DRAW, language="es")
+    asked = history.archive(DRAW, language="es", wishes={})
+
+    assert "wishes" not in plain.path.read_text(encoding="utf-8")
+    assert {r.path: r.wishes for r in history.records()} == {plain.path: None, asked.path: {}}
 
 
 def test_a_record_without_delivery_details_still_loads(tmp_path: Path) -> None:

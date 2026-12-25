@@ -7,13 +7,11 @@ but never shown, and nothing here opens a network connection (every send is
 patched at `smtplib.SMTP_SSL`).
 """
 
-import contextlib
-import os
+import imaplib
 import smtplib
 import threading
 import time
 import tkinter as tk
-from collections.abc import Iterator
 from datetime import datetime
 from unittest.mock import patch
 
@@ -23,51 +21,15 @@ from invisible_friend.gui.app import VIEWS, SantaApp, window_size
 from invisible_friend.gui.controller import GuiController
 from invisible_friend.gui.dialogs import ThemedDialog
 from invisible_friend.gui.tour import STEPS
+from invisible_friend.gui.wish_view import WishDialog
 from invisible_friend.paths import app_paths
+from tests.mailbox import FakeMailbox, reply
 
 PEOPLE = [
     ("Alice", "alice@example.com"),
     ("Bob", "bob@example.com"),
     ("Charlie", "charlie@example.com"),
 ]
-
-
-@pytest.fixture(scope="module")
-def shared_root() -> Iterator[tk.Tk]:
-    """One hidden Tk root for the whole module, or a skip where Tk cannot start.
-
-    Creating a second root in the same process fails now and then on Windows
-    ("invalid command name tcl_findLibrary"), so the tests share one and the
-    creation is retried before giving up.
-    """
-    error: tk.TclError | None = None
-    for _ in range(3):
-        try:
-            window = tk.Tk()
-        except tk.TclError as e:
-            error = e
-            time.sleep(0.05)
-            continue
-        break
-    else:
-        if os.environ.get("REQUIRE_TK"):
-            pytest.fail(f"Tk must start here (REQUIRE_TK) and did not: {error}")
-        pytest.skip(f"Tk not available here: {error}")
-    window.withdraw()
-    yield window
-    with contextlib.suppress(tk.TclError):
-        window.destroy()
-
-
-@pytest.fixture
-def root(shared_root: tk.Tk) -> Iterator[tk.Tk]:
-    """The shared root, put back as fresh after each test: no widgets, no callbacks."""
-    yield shared_root
-    with contextlib.suppress(tk.TclError):
-        for after_id in shared_root.tk.splitlist(shared_root.tk.call("after", "info")):
-            shared_root.after_cancel(after_id)
-        for child in list(shared_root.winfo_children()):
-            child.destroy()
 
 
 @pytest.fixture
@@ -245,6 +207,228 @@ def test_the_test_email_list_leaves_out_who_does_not_take_part(app: SantaApp) ->
 
     assert dialog is not None
     assert [name for name, *_ in dialog.people] == ["Alice", "Charlie"]
+
+
+# -- ideas -------------------------------------------------------------------
+
+
+@pytest.fixture
+def ideas(app: SantaApp) -> SantaApp:
+    """The Ideas view with the step on and everybody already asked."""
+    app.controller.save_sender("sender@gmail.com", "app-password")
+    app.controller.set_ask_wishes(True)
+    with patch("smtplib.SMTP_SSL"):
+        app.wishes.desk.ask([name for name, _ in PEOPLE])
+    app.show("wishes")
+    return app
+
+
+def _reply(app: SantaApp, name: str, text: str) -> FakeMailbox:
+    """A mailbox with somebody's reply."""
+    found = app.wishes.desk.current()
+    assert found is not None
+    mailbox = FakeMailbox()
+    mailbox.add(reply(f"Re: ({found.reference(name)})", text), datetime(2026, 12, 7, 10, 30))
+    return mailbox
+
+
+def _shown(app: SantaApp) -> list[tuple[str, ...]]:
+    """The rows of the Ideas table."""
+    tree = app.wishes.tree
+    assert tree is not None
+    return [tuple(tree.item(iid, "values")) for iid in tree.get_children()]
+
+
+def test_the_ideas_step_has_its_switch(app: SantaApp) -> None:
+    """Off, the section is only the switch and the Draw view has no such step."""
+    app.show("wishes")
+    assert app.wishes.tree is None
+    assert app.action_buttons == []
+    assert app.wishes.switch is not None and not app.wishes.switch.get()
+
+    app.wishes.switch.set(True)
+    app.wishes.toggle()
+
+    assert app.controller.data.event.ask_wishes
+    assert app.wishes.tree is not None
+    app.show("draw")
+    assert app.t("gui.step_wishes") in _texts(app.content)
+
+
+def test_asking_for_ideas_offers_whoever_has_not_been_asked(app: SantaApp) -> None:
+    """They come ticked; once asked, a tick means sending it again."""
+    app.controller.set_ask_wishes(True)
+    app.show("wishes")
+    assert app.wishes.pick_ask() is None, "no sender yet"
+    app.controller.save_sender("sender@gmail.com", "app-password")
+    dialog = app.wishes.pick_ask()
+    assert dialog is not None
+    assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
+    dialog.toggle(2)
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp:
+        dialog.confirm_button.invoke()
+        _finish_job(app)
+
+    connection = mock_smtp.return_value.__enter__.return_value
+    assert [call.args[1] for call in connection.sendmail.call_args_list] == [
+        "alice@example.com",
+        "bob@example.com",
+    ]
+    again = app.wishes.pick_ask()
+    assert again is not None
+    assert again.chosen() == ["Charlie"]
+
+
+def test_the_reminder_is_for_whoever_has_not_answered(ideas: SantaApp) -> None:
+    """Alice said it already: she is offered, but not ticked."""
+    with patch("imaplib.IMAP4_SSL", _reply(ideas, "Alice", "Una bufanda")):
+        ideas.wishes.read()
+        _finish_job(ideas)
+
+    dialog = ideas.wishes.pick_reminder()
+
+    assert dialog is not None
+    assert dialog.chosen() == ["Bob", "Charlie"]
+
+
+def test_reading_the_replies_shows_them(ideas: SantaApp) -> None:
+    """Each person's words, and never who gives to them."""
+    ideas.controller.run_test_draw()
+
+    with patch("imaplib.IMAP4_SSL", _reply(ideas, "Bob", "Un libro")):
+        ideas.wishes.read()
+        _finish_job(ideas)
+
+    rows = _shown(ideas)
+    assert [row[0] for row in rows] == ["Alice", "Bob", "Charlie"]
+    assert rows[1][1:3] == (ideas.t("wishes.state_ideas"), "Un libro")
+    for index, row in enumerate(rows):
+        others = [name for i, (name, _) in enumerate(PEOPLE) if i != index]
+        assert not any(name in " ".join(row) for name in others)
+    assert ideas.status is not None
+    assert ideas.status.cget("text") == ideas.t("wishes.read_new", names="Bob")
+
+
+def test_a_mailbox_that_cannot_be_read_is_explained(ideas: SantaApp) -> None:
+    """A work account may not allow it: that is not a wrong password."""
+    error = imaplib.IMAP4.error("[ALERT] Your account is not enabled for IMAP use")
+
+    with patch("imaplib.IMAP4_SSL", FakeMailbox(login_error=error)):
+        ideas.wishes.read()
+        _finish_job(ideas)
+
+    assert ideas.status is not None
+    assert ideas.status.cget("text") == ideas.t("wishes.error_mailbox")
+
+
+def test_the_ideas_can_be_corrected_in_their_window(ideas: SantaApp) -> None:
+    """Saving it as it was changes nothing; going back brings what they wrote."""
+    with patch("imaplib.IMAP4_SSL", _reply(ideas, "Bob", "Un livro")):
+        ideas.wishes.read()
+        _finish_job(ideas)
+
+    def opened() -> WishDialog:
+        assert ideas.wishes.tree is not None
+        ideas.wishes.tree.selection_set("1")
+        dialog = ideas.wishes.open_person()
+        assert dialog is not None
+        return dialog
+
+    opened().save()
+    assert ideas.wishes.desk.answers("Bob").correction is None
+
+    dialog = opened()
+    assert "Un livro" in dialog.wrote.get("1.0", "end")
+    dialog.text.replace("1.0", "end", "Un libro")
+    dialog.save()
+    assert _shown(ideas)[1][2] == "Un libro"
+
+    opened().restore()
+    assert _shown(ideas)[1][2] == "Un livro"
+
+
+def test_the_last_replies_are_read_before_sending(ideas: SantaApp) -> None:
+    """A change of mind an hour ago counts. Then it asks, as always, and sends nothing yet."""
+    asked: list[str] = []
+    with (
+        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch("smtplib.SMTP_SSL") as mock_smtp,
+        patch("imaplib.IMAP4_SSL", _reply(ideas, "Alice", "Una bufanda")),
+    ):
+        ideas.show("draw")
+        assert ideas.ask_send() is None
+        _finish_job(ideas)
+
+    assert asked == [ideas.t("wishes.send_summary", ideas=1, unsure=0, none=2)]
+    mock_smtp.assert_not_called()
+
+
+def test_not_being_able_to_read_does_not_stop_the_draw(ideas: SantaApp) -> None:
+    """The question says why, and the organiser decides."""
+    asked: list[str] = []
+    with (
+        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch("imaplib.IMAP4_SSL", side_effect=OSError("no route")),
+    ):
+        ideas.ask_send()
+        _finish_job(ideas)
+
+    assert len(asked) == 1
+    assert ideas.t("wishes.send_not_read", reason=ideas.t("errors.offline")) in asked[0]
+
+
+def test_a_surprise_while_reading_does_not_stop_the_draw_either(ideas: SantaApp) -> None:
+    """Not only the errors somebody thought of: the question comes all the same."""
+    asked: list[str] = []
+    with (
+        patch.object(ideas, "confirm_send", side_effect=asked.append),
+        patch.object(ideas.wishes.desk, "read", side_effect=IndexError("odd")),
+    ):
+        ideas.ask_send()
+        _finish_job(ideas)
+
+    assert len(asked) == 1
+    assert ideas.t("wishes.send_not_read", reason=ideas.explain(IndexError("odd"))) in asked[0]
+
+
+def test_damaged_ideas_are_explained_and_can_be_asked_for_again(ideas: SantaApp) -> None:
+    """No table that looks as if nobody had answered, and no question to send the draw."""
+    ideas.controller.wish_store.path.write_text("not json", encoding="utf-8")
+
+    ideas.show("wishes")
+
+    assert ideas.t("wishes.error_damaged") in _texts(ideas.content)
+    assert ideas.wishes.tree is None
+    assert len(ideas.action_buttons) == 1
+    dialog = ideas.wishes.pick_ask()
+    assert dialog is not None
+    assert dialog.chosen() == ["Alice", "Bob", "Charlie"]
+
+    with (
+        patch.object(ideas, "confirm_send") as confirm,
+        patch.object(ideas, "message") as message,
+    ):
+        ideas.ask_send()
+        _finish_job(ideas)
+    confirm.assert_not_called()
+    message.assert_called_once_with(ideas.t("wishes.error_damaged"))
+
+
+def test_once_the_draw_is_sent_the_ideas_can_only_be_read(ideas: SantaApp) -> None:
+    """No button works but the one to look, and what it opens cannot be edited."""
+    with patch("smtplib.SMTP_SSL"):
+        ideas.controller.send()
+    ideas.show("wishes")
+
+    assert ideas.t("wishes.locked") in _texts(ideas.content)
+    assert ideas.action_buttons == []
+    assert ideas.wishes.tree is not None
+    ideas.wishes.tree.selection_set("0")
+    dialog = ideas.wishes.open_person()
+    assert dialog is not None
+    assert (dialog.on_save, dialog.on_restore) == (None, None)
+    assert str(dialog.text.cget("state")) == "disabled"
 
 
 def test_the_header_snow_stops_when_the_window_closes(app: SantaApp) -> None:

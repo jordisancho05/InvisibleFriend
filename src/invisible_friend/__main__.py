@@ -22,7 +22,11 @@ from pathlib import Path
 
 from invisible_friend import __version__
 from invisible_friend.config import Config
-from invisible_friend.exceptions import AlreadySentError, InvisibleFriendError
+from invisible_friend.exceptions import (
+    AlreadySentError,
+    ImpossibleDrawError,
+    InvisibleFriendError,
+)
 from invisible_friend.history import (
     Delivery,
     DrawHistory,
@@ -37,6 +41,7 @@ from invisible_friend.services.secret_santa import Overlap, SecretSantaService, 
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import configure_logging, get_logger
 from invisible_friend.validators import PairValidator
+from invisible_friend.wishes import prune_wishes, tally, wishes_for_draw
 
 # Named explicitly rather than with __name__: `python -m invisible_friend` runs
 # this file as "__main__", which is not a child of the package logger, so its
@@ -66,7 +71,7 @@ class InvisibleFriendApp:
         logger.info("Initializing Invisible Friend application")
         self.paths = paths or app_paths()
         self.config = Config(config_path or self.paths.settings_file, self.paths.env_file, event)
-        self.validator = PairValidator(self.config.restrictions)
+        self.validator = PairValidator(self.config.event.forbidden_pairs())
         self.secret_santa_service = SecretSantaService(self.validator, self.config.max_attempts)
         self._clock = clock
         self.history = DrawHistory(self.paths.event_history_dir(self.config.event.id), clock)
@@ -118,8 +123,13 @@ class InvisibleFriendApp:
 
         Returns:
             Assignments dict
+
+        Raises:
+            ImpossibleDrawError: If no draw respects the restrictions and the groups;
+                it names the group when a single one is to blame
         """
         try:
+            self._refuse_oversized_group()
             earlier = previous_draws(self.config.data, self.paths, self._clock)
             # Only the people taking part this time; the others keep their place
             # (and their restrictions) in the list for the next draw.
@@ -144,6 +154,17 @@ class InvisibleFriendApp:
                 "no draw without it was found"
             )
         return assignments
+
+    def _refuse_oversized_group(self) -> None:
+        """Say which group leaves no possible draw, instead of searching for one."""
+        event = self.config.event
+        group = event.oversized_group()
+        if group is not None:
+            raise ImpossibleDrawError(
+                f"No draw is possible: {len(event.playing_members(group))} of the "
+                f"{len(event.players)} people taking part are in the group {group.name!r}, "
+                f"and a group can hold at most half of them ({len(event.players) // 2})"
+            )
 
     def show_assignments(self, assignments: dict[Person, Person]) -> None:
         """
@@ -216,11 +237,14 @@ class InvisibleFriendApp:
             ConfigError: If the sender's credentials are missing
             EmailError: If the SMTP session cannot be opened at all (nothing was
                 sent and nothing is archived)
+            WishesUnreadableError: If the ideas cannot be read (the same)
             InvisibleFriendError: If the draw cannot be saved or archived (nothing was sent)
         """
         formatted = self.secret_santa_service.get_formatted_assignments(assignments)
         emails = {p.name: p.email for p in self.config.participants}
         email_service = self._build_email_service(simulate=False)
+        # Read once: the emails and the history say the same, and so will a resend.
+        wishes = wishes_for_draw(self.config.data, self.paths, self._clock)
         records: list[DrawRecord] = []  # the record as last saved, once there is one
         outcomes: dict[str, Delivery] = {}
 
@@ -228,7 +252,10 @@ class InvisibleFriendApp:
             self.save_assignments(assignments, output_path)
             records.append(
                 self.history.archive(
-                    formatted, language=self.config.language, gift=self.config.gift
+                    formatted,
+                    language=self.config.language,
+                    gift=self.config.gift,
+                    wishes=wishes,
                 )
             )
             logger.info("Draw archived to %s", records[-1].path)
@@ -249,7 +276,12 @@ class InvisibleFriendApp:
             save_outcomes()
 
         successful, failed = email_service.send_assignments(
-            formatted, emails, progress=progress, on_delivery=note, on_session=archive
+            formatted,
+            emails,
+            progress=progress,
+            on_delivery=note,
+            on_session=archive,
+            wishes=wishes,
         )
         if records[-1].deliveries != outcomes:
             save_outcomes()  # the last one has no next
@@ -265,6 +297,21 @@ class InvisibleFriendApp:
                 "person. To send the same draw again, use History in the window "
                 "(invisible-friend-gui); to really make a new one, add --again"
             )
+
+    def _report_wishes(self) -> None:
+        """Log how many people's ideas go in the emails, never whose nor which."""
+        if not self.config.event.ask_wishes:
+            return
+        wishes = wishes_for_draw(self.config.data, self.paths, self._clock)
+        if wishes is None:
+            logger.info("Nobody has been asked for ideas yet: the emails will not mention them")
+            return
+        counts = tally(wishes.values())
+        logger.info(
+            "Ideas for the emails: %s people with ideas, %s not sure, %s without. "
+            "New replies are only read from the window (Ideas)",
+            counts["ideas"], counts["unsure"], counts["none"],
+        )  # fmt: skip
 
     def run(
         self,
@@ -312,6 +359,7 @@ class InvisibleFriendApp:
             self.show_assignments(assignments)
 
         logger.info("STEP 3: Saving assignments, %s emails...", "sending" if send else "simulating")
+        self._report_wishes()
         if send:
             # Saved in there, once signed in.
             successful, failed, _ = self.deliver(assignments, output_path=output_path)
@@ -417,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         adopt_legacy_files(folders)
         prune_all(folders.history_dir)
+        prune_wishes(folders)
         app = InvisibleFriendApp(args.config, folders, args.event)
         app.run(send=args.send, output_path=args.output, hide_draw=args.hide_draw, again=args.again)
     except InvisibleFriendError as e:

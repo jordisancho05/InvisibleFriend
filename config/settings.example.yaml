@@ -25,7 +25,7 @@ email:
 # The events: each one is a separate Secret Santa (Christmas, Epiphany...) with
 # its own participants, restrictions, gift details and history.
 # `python main.py --event Reyes` draws another event than active_event.
-# A file with no `events` list but top-level participants / restrictions / gift
+# A file with no `events` list but top-level participants / restrictions / groups / gift
 # (the format before events existed) is still read, as one single event.
 events:
   - id: navidad         # OPTIONAL: made from the name when missing. It names the
@@ -73,10 +73,25 @@ events:
       - ["Person 1", "Person 2"]
       - ["Person 3", "Person 4"]
 
+    # OPTIONAL groups (a family...): nobody in a group can be assigned anybody else
+    # in it, so a family of 5 is one group instead of 10 pairs. They add up with
+    # the restrictions, and a person can be in several. Each one needs a unique name
+    # and two or more participants of the event. A group with more than half of
+    # the people taking part leaves no possible draw.
+    groups:
+      - name: "Family A"
+        members: ["Person 1", "Person 5"]  # who sits a draw out keeps their place
+
     # OPTIONAL: true (the default) also avoids, both ways, the pairs of the last
-    # draws sent, as far as possible; false lets them come out again. With five
-    # people or fewer it leaves so few draws that the new one can be guessed.
+    # draws sent, as far as possible; false lets them come out again. When somebody
+    # has four people to draw or fewer (five people, two families of 4...) it leaves
+    # so few draws that the new one can be guessed.
     avoid_past_draws: true
+
+    # OPTIONAL: true adds a step to ask everyone by email what they would like, and
+    # the draw emails carry the answers; false (the default) leaves everything as is.
+    # The ideas themselves are not kept here, but in the app's data folder.
+    ask_wishes: false
 
   - id: reyes
     name: Reyes

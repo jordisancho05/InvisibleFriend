@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Gift ideas by email**, an optional step with a switch per event (`ask_wishes` in `settings.yaml`),
+  off by default: with it off the draw and its emails are the same as before. From the new **Ideas**
+  section the organiser emails everyone to ask what they would like, may send a **reminder** later,
+  and reads the replies. Whoever gives to each person finds their ideas in the draw email. Both
+  emails can be sent again to anybody.
+- **Replies are read from the sender's mailbox** over IMAP (`services/reply_service.py`), with the same
+  app password: on request, and once more before the real send. Only emails with the request's code in
+  the subject are looked at, and nothing is marked, moved or deleted. The code says who each reply
+  belongs to, even from another address or from one that two people share.
+- **"I don't know" in many forms** is told apart from an idea, in Spanish, Catalan and English. All
+  that a person writes is kept in order and passed on in their own words, so a later change of mind
+  reaches whoever gives to them, even a short "no, not that". The line that mail programs add above
+  the quoted email ("On Friday, X wrote:") is left out in any language, so it never passes for an idea.
+- **Checking the ideas before the draw**: the section shows what each person asked for and lets the
+  organiser correct it. It never shows who gives to whom, and the log only says how many answered.
+- **Ideas are not lost without a word**: if their file cannot be read (another program has it, or it is
+  damaged) the app says so and does not send the draw as if nobody had asked for anything. A reply
+  it cannot understand is pointed out, and the others are read all the same.
+- **Ideas are locked once the draw is sent**: the history keeps the ones its emails carried, and a
+  resend repeats them.
+- `python main.py --send` also puts the ideas already read in the emails. It does not ask for them or
+  read new replies.
+- **Groups**: name a family (or any other group) under Restrictions, tick who is in it, and nobody in
+  it can draw anybody else in it, either way. A family of 5 is one group instead of 10 restrictions.
+  Groups add up with the restrictions, belong to one event (`groups` in `settings.yaml`), are copied
+  with it, and follow the participants when somebody is renamed or removed. The command line respects
+  them too.
+- **A group that makes the draw impossible is named before drawing**: it can hold at most half of the
+  people taking part.
+- **Paste a list of participants**: *Paste list*, in Participants, opens a box for many people at
+  once, one or several per line: the name, then the address, with spaces, a comma, a semicolon, a
+  colon or a tab between them, or copied from an email with their links. The right ones are added; the wrong ones stay in the box with the
+  reason (no name, no address, a malformed address, a name already taken or repeated) to be
+  corrected and tried again.
+
+### Changed
+- How many people take part is now beside the title of Participants, where the longer row of buttons
+  leaves it room.
+- How many earlier draws are avoided depends on how many people the most restricted person can draw,
+  not on how many people take part. With two families of 5 it looked back two draws, which left no
+  possible one, so the rule always gave way; now it looks back one. Without groups or restrictions
+  nothing changes.
+- The warning that the new draw can be guessed counts those options too: it also appears, for
+  example, with two families of 4.
+- Version 1.3.0 cannot open settings that have groups, or an event with the ideas turned on: it rejects
+  their keys. Without them the keys are not written, and settings from 1.3.0 load here as they are.
+
+### Fixed
+- In a low window, the message under the list of participants (*Saved*, or the warning that two
+  people have the same address) was left out of sight.
+
 ## [1.3.0] - 2026-12-24
 
 ### Added
