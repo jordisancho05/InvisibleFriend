@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Groups**: name a family (or any other group) under Restrictions, tick who is in it, and nobody in
+  it can draw anybody else in it, either way. A family of 5 is one group instead of 10 restrictions.
+  Groups add up with the restrictions, belong to one event (`groups` in `settings.yaml`), are copied
+  with it, and follow the participants when somebody is renamed or removed. The command line respects
+  them too.
+- **A group that makes the draw impossible is named before drawing**: it can hold at most half of the
+  people taking part.
+
+### Changed
+- How many earlier draws are avoided depends on how many people the most restricted person can draw,
+  not on how many people take part. With two families of 5 it looked back two draws, which left no
+  possible one, so the rule always gave way; now it looks back one. Without groups or restrictions
+  nothing changes.
+- The warning that the new draw can be guessed counts those options too: it also appears, for
+  example, with two families of 4.
+- Version 1.3.0 cannot open settings that have groups: it rejects the key. Without groups the key is
+  not written, and settings from 1.3.0 load here as they are.
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

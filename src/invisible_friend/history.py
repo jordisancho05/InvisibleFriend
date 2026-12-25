@@ -97,8 +97,8 @@ def previous_draws(
     The draws the open event's next one must not repeat (giver name -> receiver name).
 
     They come from its own history and from the events it was copied from. How many
-    depends on how many people play: see `draws_to_avoid`. None at all when the
-    event has the rule turned off.
+    depends on how many people each player may draw: see `draws_to_avoid`. None at
+    all when the event has the rule turned off.
     """
     if not data.event.avoid_past_draws:
         return []
@@ -106,7 +106,7 @@ def previous_draws(
     earlier = [DrawHistory(paths.event_history_dir(id_), clock) for id_ in data.earlier_events()]
     return [
         record.with_current_names(data.event.participants)
-        for record in history.previous(draws_to_avoid(len(data.event.players)), earlier)
+        for record in history.previous(draws_to_avoid(data.event.fewest_options()), earlier)
     ]
 
 
@@ -283,7 +283,10 @@ class DrawHistory:
         old = [path for created, path in self._dated_files() if created < cutoff]
         if not old:
             return []
-        limit = draws_to_avoid(max((len(r.assignments) for r in self.valid_records()), default=0))
+        # The records do not say who could draw whom, so this counts as if nothing was
+        # forbidden: with restrictions the next draw looks back as far or less.
+        people = max((len(r.assignments) for r in self.valid_records()), default=0)
+        limit = draws_to_avoid(people - 1)
         oldest = years_before(now, 1 + limit)
         needed = {record.path for record in self.previous(limit) if record.created >= oldest}
         removed = [path for path in old if path not in needed]

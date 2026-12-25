@@ -7,13 +7,10 @@ but never shown, and nothing here opens a network connection (every send is
 patched at `smtplib.SMTP_SSL`).
 """
 
-import contextlib
-import os
 import smtplib
 import threading
 import time
 import tkinter as tk
-from collections.abc import Iterator
 from datetime import datetime
 from unittest.mock import patch
 
@@ -30,44 +27,6 @@ PEOPLE = [
     ("Bob", "bob@example.com"),
     ("Charlie", "charlie@example.com"),
 ]
-
-
-@pytest.fixture(scope="module")
-def shared_root() -> Iterator[tk.Tk]:
-    """One hidden Tk root for the whole module, or a skip where Tk cannot start.
-
-    Creating a second root in the same process fails now and then on Windows
-    ("invalid command name tcl_findLibrary"), so the tests share one and the
-    creation is retried before giving up.
-    """
-    error: tk.TclError | None = None
-    for _ in range(3):
-        try:
-            window = tk.Tk()
-        except tk.TclError as e:
-            error = e
-            time.sleep(0.05)
-            continue
-        break
-    else:
-        if os.environ.get("REQUIRE_TK"):
-            pytest.fail(f"Tk must start here (REQUIRE_TK) and did not: {error}")
-        pytest.skip(f"Tk not available here: {error}")
-    window.withdraw()
-    yield window
-    with contextlib.suppress(tk.TclError):
-        window.destroy()
-
-
-@pytest.fixture
-def root(shared_root: tk.Tk) -> Iterator[tk.Tk]:
-    """The shared root, put back as fresh after each test: no widgets, no callbacks."""
-    yield shared_root
-    with contextlib.suppress(tk.TclError):
-        for after_id in shared_root.tk.splitlist(shared_root.tk.call("after", "info")):
-            shared_root.after_cancel(after_id)
-        for child in list(shared_root.winfo_children()):
-            child.destroy()
 
 
 @pytest.fixture

@@ -18,9 +18,10 @@ _rng = random.SystemRandom()
 # Dead ends the systematic search may meet before giving up (about a second).
 SEARCH_LIMIT = 50_000
 
-# Up to this many players, avoiding the last draw leaves one or two possible ones:
-# whoever remembers it can work out the new one.
-GUESSABLE_PLAYERS = 5
+# When somebody has this many people to choose from or fewer, avoiding the last draw
+# leaves next to nothing (two possible draws at most among 5 players, or between two
+# families of 4): whoever remembers it can work out the new one.
+GUESSABLE_OPTIONS = 4
 
 
 class Overlap(Enum):
@@ -31,16 +32,18 @@ class Overlap(Enum):
     REPEATED = "repeated"  # somebody gives to the same person again
 
 
-def draws_to_avoid(players: int) -> int:
+def draws_to_avoid(options: int) -> int:
     """
     How many earlier draws a new one should not repeat.
 
     Each of them takes up to two people away from everybody (the one they gave
     to and the one who gave to them), so this is as many as fit in half of the
-    other players: 1 up to 8 people, 2 from 9, 3 from 13... Avoiding more would
-    leave so few options that the draw could be guessed.
+    `options`: how many people the most restricted player may be paired with
+    (`EventData.fewest_options()`; everybody else when nothing is forbidden). That
+    is 1 below 8 options, 2 from 8, 3 from 12... Avoiding more would leave so few
+    that the draw could be guessed, or none at all.
     """
-    return max(1, (players - 1) // 4)
+    return max(1, options // 4)
 
 
 def overlap(draw: Mapping[str, str], previous: Sequence[Mapping[str, str]]) -> Overlap:

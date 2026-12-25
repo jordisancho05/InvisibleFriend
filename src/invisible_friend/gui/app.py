@@ -40,6 +40,7 @@ from invisible_friend.gui.dialogs import (
     TextDialog,
     ThemedDialog,
 )
+from invisible_friend.gui.groups_dialog import GroupDialog
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts, apply_ttk_styles, ui_scale
 from invisible_friend.gui.tour import GuidedTour
 from invisible_friend.gui.widgets import (
@@ -55,6 +56,7 @@ from invisible_friend.gui.widgets import (
 from invisible_friend.gui.widgets import gift_icon as make_gift_icon
 from invisible_friend.history import DrawRecord
 from invisible_friend.i18n import Catalog, available_languages
+from invisible_friend.models import Group
 from invisible_friend.paths import app_paths, migrate_legacy_files
 from invisible_friend.services.secret_santa import Overlap
 from invisible_friend.templates.email_template import EmailTemplate
@@ -550,30 +552,55 @@ class SantaApp:
     def view_restrictions(self, parent: tk.Frame) -> None:
         self.heading(parent, "gui.restrictions_title", "gui.restrictions_help")
         pairs = self.controller.data.restrictions
+        groups = self.controller.data.event.groups
         bar = self.toolbar(parent)
         self.button(
             bar, f"+  {self.t('gui.add_restriction')}", self.add_restriction, "primary"
         ).pack(side="left")
-        self.button(bar, f"✖  {self.t('gui.remove')}", self.remove_restriction).pack(
-            side="left", padx=(SPACING["sm"], 0)
-        )
-        label(
-            bar, self.t("gui.restrictions_count", count=len(pairs)), self.fonts, "section", "gold"
-        ).pack(side="right")
+        for text, command in (
+            (f"+  {self.t('groups.add')}", self.add_group),
+            (f"✎  {self.t('groups.edit')}", self.edit_group),
+            (f"✖  {self.t('gui.remove')}", self.remove_restriction),
+        ):
+            self.button(bar, text, command).pack(side="left", padx=(SPACING["sm"], 0))
+        if groups:  # in two lines: beside the four buttons there is no room for one
+            text = self.t("groups.count", groups=len(groups), restrictions=len(pairs))
+            count = label(bar, text, self.fonts, "small", "gold")
+        else:
+            text = self.t("gui.restrictions_count", count=len(pairs))
+            count = label(bar, text, self.fonts, "section", "gold")
+        count.pack(side="right")
         # Packed before the list, from the bottom up: in a low window the list
         # gives up its height, never the switch below it.
-        self.status = label(parent, "", self.fonts, "small", "green_text")
+        self.status = label(parent, "", self.fonts, "small", "green_text", wrap=WRAP)
         self.status.pack(side="bottom", fill="x", pady=(SPACING["sm"], 0))
         self._past_draws_option(parent)
-        self.restriction_tree = table(parent, [("pair", self.t("gui.col_pair"), 520)])
-        if not pairs:
+        self.restriction_tree = table(
+            parent,
+            [
+                ("rule", self.t("groups.col_rule"), 170),
+                ("people", self.t("groups.col_members"), 480),
+            ],
+        )
+        if not pairs and not groups:
             empty_hint(self.restriction_tree, self.t("gui.restrictions_empty"), self.fonts)
-        for index, (first, second) in enumerate(pairs):
+        # The groups first, then the pairs, numbered in one go: see `selected_group`.
+        rows = [
+            (
+                group.name,
+                self.t(
+                    "groups.row_members", count=len(group.members), names=", ".join(group.members)
+                ),
+            )
+            for group in groups
+        ] + [(self.t("gui.col_pair"), f"{first}   ↔   {second}") for first, second in pairs]
+        for index, row in enumerate(rows):
             self.restriction_tree.insert(
-                "", "end", iid=str(index), values=(f"{first}   ↔   {second}",),
-                tags=("odd" if index % 2 else "even",),
-            )  # fmt: skip
+                "", "end", iid=str(index), values=row, tags=("odd" if index % 2 else "even",)
+            )
         self.restriction_tree.bind("<Delete>", lambda _event: self.remove_restriction())
+        self.restriction_tree.bind("<Double-1>", lambda _event: self._rule_double_click())
+        self._say_group_problem()
 
     def _past_draws_option(self, parent: tk.Frame) -> None:
         """The switch of the other rule about who can draw whom: not repeating earlier draws."""
@@ -606,13 +633,78 @@ class SantaApp:
 
         return RestrictionDialog(self.root, self.fonts, self.catalog, names, submit)
 
-    def remove_restriction(self) -> None:
+    def remove_restriction(self) -> ConfirmDialog | None:
+        """Remove the selected row: a pair at once, a group (more work to redo) after asking."""
         index = self.selected_index(self.restriction_tree)
         if index is None:
             self.message(self.t("gui.select_restriction_first"))
-            return
-        first, second = self.controller.data.restrictions[index]
-        self.attempt(lambda: self.controller.remove_restriction(first, second))
+            return None
+        group = self.selected_group()
+        if group is not None:
+            return self.ask_remove_group(group)
+        pairs = self.controller.data.restrictions
+        first, second = pairs[index - len(self.controller.data.event.groups)]
+        if self.attempt(lambda: self.controller.remove_restriction(first, second)):
+            self._say_group_problem()
+        return None
+
+    # -- groups --------------------------------------------------------------
+
+    def selected_group(self) -> Group | None:
+        """The group selected in the list, whose first rows are the groups."""
+        index = self.selected_index(self.restriction_tree)
+        groups = self.controller.data.event.groups
+        return groups[index] if index is not None and index < len(groups) else None
+
+    def _rule_double_click(self) -> None:
+        if self.selected_group() is not None:
+            self.edit_group()
+
+    def _say_group_problem(self) -> None:
+        """Warn, as soon as it happens, that a group leaves no possible draw."""
+        problem = self.controller.group_problem()
+        if problem is not None:
+            self.say(self.t(problem.key, **problem.values), ok=False)
+
+    def _group_dialog(
+        self, submit: Callable[[str, list[str]], object], group: Group | None = None
+    ) -> GroupDialog:
+        def save(name: str, members: list[str]) -> None:
+            submit(name, members)
+            self.refresh()
+            self.say(self.t("gui.saved"))
+            self._say_group_problem()
+
+        people = [person.name for person in self.controller.data.participants]
+        return GroupDialog(self.root, self.fonts, self.catalog, people, save, group)
+
+    def add_group(self) -> GroupDialog | None:
+        if len(self.controller.data.participants) < 2:
+            self.message(self.t("errors.not_enough_people"))
+            return None
+        return self._group_dialog(self.controller.add_group)
+
+    def edit_group(self) -> GroupDialog | None:
+        group = self.selected_group()
+        if group is None:
+            self.message(self.t("groups.select_first"))
+            return None
+        old_name = group.name
+        return self._group_dialog(
+            lambda name, members: self.controller.update_group(old_name, name, members), group
+        )
+
+    def ask_remove_group(self, group: Group) -> ConfirmDialog:
+        name = group.name
+
+        def remove() -> None:
+            if self.attempt(lambda: self.controller.remove_group(name)):
+                self._say_group_problem()
+
+        return ConfirmDialog(
+            self.root, self.fonts, self.catalog, self.t("gui.confirm_title"),
+            self.t("groups.confirm_remove", name=name), self.t("gui.yes_remove"), remove,
+        )  # fmt: skip
 
     # -- gift ----------------------------------------------------------------
 
@@ -840,8 +932,9 @@ class SantaApp:
 
         if step.id in ("people", "sender"):
             missing = step.state == "missing"
+            view = "restrictions" if step.key == "groups.too_big" else step.id
             add(
-                "gui.step_complete" if missing else "gui.step_change", self._goto(step.id),
+                "gui.step_complete" if missing else "gui.step_change", self._goto(view),
                 "gold" if missing else "secondary",
             )  # fmt: skip
         elif step.id == "test_draw":
@@ -915,6 +1008,10 @@ class SantaApp:
             return None
         if len(event.players) < 2:
             self.message(self.t("errors.not_enough_people"))
+            return None
+        problem = self.controller.group_problem()
+        if problem is not None:
+            self.message(self.explain(problem))
             return None
         sent = self.controller.current_draw()
         if sent is not None:

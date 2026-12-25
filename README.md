@@ -7,11 +7,12 @@ share the same settings.
 
 ## 🌟 Features
 
-✅ **Christmas window** - Tkinter app with a guided tour, separate windows to add people and restrictions
-✅ **Events** - Several Secret Santas (Christmas, Epiphany...), each with its own people, restrictions, gift and history
+✅ **Christmas window** - Tkinter app with a guided tour, separate windows to add people, restrictions and groups
+✅ **Events** - Several Secret Santas (Christmas, Epiphany...), each with its own people, restrictions, groups, gift and history
 ✅ **Who takes part** - Leave someone out of one draw without deleting them or their restrictions
 ✅ **Fair, valid draw** - One single cycle: everyone gives once and receives once, nobody draws themselves
 ✅ **Restrictions** - Forbidden pairs, both ways (couples, siblings...); if a valid draw exists, it is found
+✅ **Groups** - Name a family once and nobody in it draws anybody else in it: 5 people are one group instead of 10 restrictions
 ✅ **No repeats from past draws** - Whoever drew whom last time does not meet again in the next draw, either way; can be turned off per event
 ✅ **Gift details** - Exchange date and budget (minimum, optional maximum) in every email
 ✅ **Spanish or English** - The window and the emails, Spanish by default
@@ -73,7 +74,7 @@ invisible-friend-gui             # script installed by pip (no console window on
 |---------|----------------|
 | **Events** | Separate Secret Santas (Christmas, Epiphany...): create one empty or as a copy of another, open, rename, delete (with its history) |
 | **Participants** | The event's people: name, email and whether they **take part** this time. Add, edit and remove in separate windows. Shows how the last test email to each one went |
-| **Restrictions** | Pairs who must not draw each other (both ways), and the switch *Do not repeat pairs from earlier draws* |
+| **Restrictions** | Who must not draw each other (both ways): single pairs, or whole **groups** such as a family. Also the switch *Do not repeat pairs from earlier draws* |
 | **Gift** | Exchange day and month, minimum and optional maximum budget, with a preview of the email lines |
 | **Sender** | The Gmail account and its app password; *Check account* signs in without sending anything |
 | **Draw** | Five steps, each saying what it still needs: participants, sender, test draw (sends nothing; result behind a warning, email preview), test email (to everyone or to the people you tick) and the real send |
@@ -91,6 +92,18 @@ The draw is saved in the history before the first email goes out. If the deliver
 (the connection drops, the computer turns off), **do not send again**: open History, see who is
 missing and resend them the same draw.
 
+### Groups
+
+A group is a name ("Smith family") and a list of people: nobody in it can draw anybody else in it.
+Create one with *Add group* under **Restrictions**; double-click it to change it.
+
+- Groups and single restrictions add up, and a person can be in several groups.
+- They belong to the event. An event created as a copy of another gets its own copy of them.
+- Renaming or removing a participant updates their groups. Someone who does not take part this time
+  keeps their place in the group.
+- **A group can hold at most half of the people taking part**: with more there is no possible draw,
+  and the window (or the command line) says which group it is before drawing.
+
 ### Not repeating earlier draws
 
 If Alice gave to Bob last Christmas, this Christmas neither Alice gives to Bob nor Bob to Alice. It
@@ -98,15 +111,17 @@ works like an automatic restriction, taken from the event's history (only draws 
 sent count), and it is on by default. The checkbox under **Restrictions** turns it off for the open
 event.
 
-- **How far back it looks** depends on how many people take part, so that it never takes more than
-  about half of anybody's options: the last draw up to 8 people, the last two from 9, the last
-  three from 13, and so on. A draw already sent for the coming exchange is avoided too.
+- **How far back it looks** depends on how many people the most restricted person can draw, so that
+  it never takes more than about half of anybody's options: the last draw below 8 options, the last
+  two from 8, the last three from 12, and so on. With no groups or restrictions, that is two draws
+  from 9 people and three from 13. A draw already sent for the coming exchange is avoided too.
 - **When it cannot be done**, it gives way just enough and tells you, without saying who: first it
   lets somebody give to the person who gave to them, and only then lets somebody get the same person
-  again. Your own restrictions never give way.
+  again. Your own restrictions and groups never give way.
 - **Small groups**: with 3 or 4 people the only draw left is the last one turned around, and with 5
-  there are two at most, so whoever remembers the last draw can work out the new one. Turn the rule
-  off if you prefer the surprise.
+  there are two at most, so whoever remembers the last draw can work out the new one. The same goes
+  for more people when somebody has only 4 options or fewer, as in two families of 4. The window
+  warns you; turn the rule off if you prefer the surprise.
 - **Events**: each one looks at its own history. An event created as a *copy* of another carries on
   from it, so *Christmas 2027* copied from *Christmas 2026* avoids its pairs; deleting the original
   deletes its history, and with it what the copy avoided. Someone renamed is recognised by their
@@ -181,6 +196,7 @@ The window writes it; `config/settings.example.yaml` documents every key:
 | `events[].name` / `id` | Unique name; `id` (optional, made from the name) names its history folder | — |
 | `events[].participants` | List of `{name, email}`; `active: false` leaves someone out of this draw | — |
 | `events[].restrictions` | Pairs `[A, B]` that must not touch | `[]` |
+| `events[].groups` | List of `{name, members}`: nobody in a group draws anybody else in it | none |
 | `events[].avoid_past_draws` | `false` lets the pairs of earlier draws come out again | `true` |
 | `events[].continues` | `id` of the event this one was copied from: its draws are avoided too | — |
 | `events[].gift.exchange_day` | Day the gifts are exchanged | `24` |
@@ -189,9 +205,10 @@ The window writes it; `config/settings.example.yaml` documents every key:
 | `events[].gift.max_budget` | Optional maximum budget, in whole euros | empty (no maximum) |
 
 Restrictions are **bidirectional**: `["Alice", "Bob"]` prevents both Alice giving to Bob and the
-other way around. In `gift`, an empty value keeps the default; an impossible date, a maximum below
+other way around. A group needs a unique name and at least two members, all of them participants of
+the event. In `gift`, an empty value keeps the default; an impossible date, a maximum below
 the minimum or an unknown key stops the run before anything is sent. A file from before events
-(top-level `participants`, `restrictions` and `gift`) still works: it is read as one event.
+(top-level `participants`, `restrictions`, `groups` and `gift`) still works: it is read as one event.
 
 ---
 

@@ -23,26 +23,29 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 - `config.py` — `Config(config_path, env_path, event)` (paths default to the app folder). Loads
   the `.env` with `load_dotenv` (variables already set win), parses the YAML into `ConfigData` and
   validates it at load time. The file holds an `events` list (each `id`, `name`, `participants`,
-  `restrictions`, `gift`, `avoid_past_draws`, `continues`); a legacy file with those keys (all but
+  `restrictions`, `groups`, `gift`, `avoid_past_draws`, `continues`); a legacy file with those keys (all but
   `continues`) at the top level is read as one
   event named after Christmas in its language. The open event is `event` (name or id,
   case-insensitive), else `app.active_event`, else the first. Duplicate names, malformed
-  restrictions, non-numeric numbers, an unsupported `app.language`, a `gift` section with an
+  restrictions, malformed `groups` (a repeated name, fewer than two members, somebody who is not a
+  participant, an unknown key), non-numeric numbers, an unsupported `app.language`, a `gift` section with an
   unknown key, an impossible date or max < min, a non-boolean `active` or `avoid_past_draws`, duplicate event names or
   ids, an id that is not a slug, a `continues` that names no event or leads back to itself, both layouts at once and an unknown `event` all raise
   `ConfigError` (event errors name their event). Properties: `event`, `events`,
   `participants`, `players`, `restrictions`, `gift` (the open event's), `max_attempts`,
   `smtp_server`, `smtp_port`, `language`, `data`, plus `email_sender` / `email_password` from
   the environment. `save_settings(data, path)` regenerates the YAML (fixed header, pairs inline, atomic);
-  It writes every event with its id, and only what differs from the default in `active: false` (someone sitting a draw out), `avoid_past_draws: false` and `continues`.
+  It writes every event with its id, and only what differs from the default in `active: false` (someone sitting a draw out), `avoid_past_draws: false`, `continues` and `groups` (1.3.0 rejects an event key it does not know).
   `write_credentials(env_path, sender, password)` rewrites the `.env` (quoted values, other keys kept,
   owner-only, atomic) and puts the values into `os.environ` so the running app uses them at once.
 - `models.py` — `Person` (validates a non-empty name and a well-formed email, hashed/compared **by
   name only**; `active=False` keeps them listed but out of the draw), `Assignment`, `GiftDetails`
   (frozen; 24/12, 30 € minimum and no maximum by default; rejects an impossible date — 29 February
   allowed — a minimum below 1 and max < min), `EventData` (id, name, participants, restrictions,
-  gift, `avoid_past_draws`, `continues` = id of the event it was copied from; `players` = the active people, `shared_addresses()` = the players who get their email at one
-  same address), `ConfigData` (events, `active_event`, `earlier_events()` = the ids the open one
+  `groups`, gift, `avoid_past_draws`, `continues` = id of the event it was copied from; `players` = the active people, `shared_addresses()` = the players who get their email at one
+  same address, `forbidden_pairs()` = the restrictions plus every pair inside a group, `fewest_options()` =
+  how many people the most restricted player may be paired with, `oversized_group()` = the group with more
+  than half of the players, which leaves no possible draw), `Group` (name, members by name), `ConfigData` (events, `active_event`, `earlier_events()` = the ids the open one
   carries on from, closest first, and the shared
   `max_attempts`, SMTP and `language`; `event` plus `participants` / `restrictions` / `gift`
   read and write the open event), `slugify()` / `unique_id()` (ids that name folders:
@@ -60,8 +63,9 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   of givers (log lines, a table) would give the draw away. `ImpossibleDrawError` when the
   search proves that there is none; plain `AssignmentError` with < 2 people or when it gives up.
   The `previous` draws are avoided through `_stricter_rules()`: both ways first, then letting people
-  swap places, then letting them repeat; the restrictions alone come last. `draws_to_avoid(players)`
-  = `max(1, (players - 1) // 4)`; `overlap(draw, previous)` → `Overlap` says what gave way.
+  swap places, then letting them repeat; the restrictions alone come last. `draws_to_avoid(options)`
+  = `max(1, options // 4)`, with `EventData.fewest_options()`; `GUESSABLE_OPTIONS` = up to how many options
+  whoever remembers the last draw can work out the new one; `overlap(draw, previous)` → `Overlap` says what gave way.
 - `services/email_service.py` — `EmailService(server, port, sender, password, gift, language)`.
   `_session()` yields one authenticated `SMTP_SSL` (with `SMTP_TIMEOUT`) reused by the whole batch. `_send_many()` drives
   `send_assignments()` and `send_test_emails()`: per person it sends (or simulates), counts and
@@ -111,11 +115,12 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   configures logging, adopts legacy files, prunes every history and runs; it returns 0, or 1 after a controlled failure.
 - `gui/controller.py` — `GuiController(paths, clock)`: loads the settings (a broken file is copied
   aside as `settings.broken-<stamp>.yaml` and the window starts empty), validates and autosaves every
-  edit (participants and whether they take part, restrictions with cascading renames/removals,
+  edit (participants and whether they take part, restrictions and groups with cascading renames/removals,
   gift, language, sender), manages the events (`event_summaries()`, `switch_event()`,
   `create_event(name, copy_from)` — a deep copy that `continues` the original —, `rename_event()` keeping the id, and
   `delete_event()` with its history and last draw; never the last one), switches the rule about
-  earlier draws (`set_avoid_past_draws()`, `past_draws_note()`), runs
+  earlier draws (`set_avoid_past_draws()`, `past_draws_note()`), says which group leaves no possible draw
+  (`group_problem()`), runs
   the test draw (never sent, never archived), the email preview, the real send (a NEW draw through
   `InvisibleFriendApp.deliver`), the test email (`send_test_emails(progress, names)`:
   every player, or only the named ones; an empty list is refused, never "everyone"), the history `recipients()` (sorted,
@@ -132,7 +137,7 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   queue polled with `after()`. `main()` (the `invisible-friend-gui` script, `gui.py`,
   `python -m invisible_friend.gui`) enables DPI awareness on Windows, logs to file only, adopts legacy
   files and opens the window.
-- `gui/dialogs.py` (modal, callback-driven `Toplevel`s), `gui/tour.py` (guided tour, Continue /
+- `gui/dialogs.py` (modal, callback-driven `Toplevel`s), `gui/groups_dialog.py` (`GroupDialog`), `gui/tour.py` (guided tour, Continue /
   Skip), `gui/widgets.py` (`FlatButton`, `NavItem`, `table()`, `empty_hint()`, the animated
   `ChristmasHeader`, the window icon),
   `gui/theme.py` (`PALETTE`, `TEXT_PAIRS` checked at WCAG AA, `Fonts`, ttk "clam" styles).
