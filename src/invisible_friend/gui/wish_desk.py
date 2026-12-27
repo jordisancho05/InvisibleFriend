@@ -1,4 +1,4 @@
-"""What the Ideas view does, without the window.
+"""What the ideas beside the gift do, without the window.
 
 Asking people by email what they would like, reading their replies and going over
 them before the draw. Like `controller.py`, whose settings and validation it uses,
@@ -34,7 +34,7 @@ EXCERPT = 90
 
 @dataclass(frozen=True)
 class WishRow:
-    """One person of the Ideas view."""
+    """One person of the list of ideas."""
 
     name: str
     email: str
@@ -48,7 +48,7 @@ class WishRow:
 
 class WishDesk:
     """
-    The actions of the Ideas view, on the controller's open event.
+    What can be done about the ideas, on the controller's open event.
 
     Whatever looks at the ideas raises WishesUnreadableError while they cannot be read.
     """
@@ -151,11 +151,15 @@ class WishDesk:
             progress: Called with (done, total) after each recipient
 
         Raises:
-            InputError: If the draw is already sent, or something is missing
+            InputError: If the draw is already sent, something is missing, or Gift has a
+                wrong value: the email says the date and the budget
             EmailError: If the SMTP session cannot be opened at all (nothing was sent)
         """
         control = self.controller
         self._check_open()
+        problem = control.gift_problem()
+        if problem is not None:
+            raise problem
         if reminder and self.current() is None:
             raise InputError("wishes.error_not_asked")
         players = {person.name: person.email for person in control.data.event.players}

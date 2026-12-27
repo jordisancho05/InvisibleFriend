@@ -3,7 +3,8 @@
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -105,6 +106,26 @@ class FileHandler:
         except OSError as e:
             logger.error("Error writing file %s: %s", path, e)
             raise InvisibleFriendError(f"Error writing {path.name}: {e}") from e
+
+    @staticmethod
+    def delete(paths: Iterable[Path]) -> list[Path]:
+        """
+        Delete files one by one: one that cannot go does not save the rest.
+
+        Args:
+            paths: The files; one that is not there any more counts as deleted
+
+        Returns:
+            Those that are still there, because another program is using them
+        """
+        left = []
+        for path in paths:
+            try:
+                FileHandler._insist(partial(path.unlink, missing_ok=True))
+            except OSError as e:
+                logger.warning("Could not delete %s: %s", path, e)
+                left.append(path)
+        return left
 
     @staticmethod
     def _insist(action: Callable[[], Result]) -> Result:

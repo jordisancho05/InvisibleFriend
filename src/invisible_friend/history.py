@@ -292,12 +292,18 @@ class DrawHistory:
             logger.info("Removed %s old draw(s) from the history", len(removed))
         return removed
 
-    def clear(self) -> None:
-        """Delete every record (the event was deleted); the folder goes too once empty."""
-        for _, path in self._dated_files():
-            path.unlink(missing_ok=True)
-        if self.directory.is_dir() and not any(self.directory.iterdir()):
-            self.directory.rmdir()
+    def clear(self) -> list[Path]:
+        """Delete every record (the event was deleted); the folder goes too once empty.
+
+        Returns the records that could not be deleted.
+        """
+        left = FileHandler.delete(path for _, path in self._dated_files())
+        try:
+            if self.directory.is_dir() and not any(self.directory.iterdir()):
+                self.directory.rmdir()
+        except OSError as e:
+            logger.warning("Could not remove the empty folder %s: %s", self.directory, e)
+        return left
 
     def _dated_files(self) -> list[tuple[datetime, Path]]:
         """The record files with the moment their name encodes, newest first."""

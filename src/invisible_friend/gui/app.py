@@ -26,14 +26,21 @@ from invisible_friend.exceptions import (
     WishesUnreadableError,
 )
 from invisible_friend.gui.controller import GuiController, InputError, ideas_problem
-from invisible_friend.gui.dialogs import MessageDialog, ThemedDialog
+from invisible_friend.gui.dialogs import ConfirmDialog, MessageDialog, ThemedDialog
 from invisible_friend.gui.draw_view import DrawView
 from invisible_friend.gui.events_dialog import EventsDialog
 from invisible_friend.gui.gift_view import GiftView
 from invisible_friend.gui.header import ChristmasHeader
-from invisible_friend.gui.lists import enable_scrolling, restore_positions, scroll_positions
+from invisible_friend.gui.lists import (
+    enable_scrolling,
+    enable_shortcuts,
+    picked_keys,
+    restore_picked,
+    restore_positions,
+    scroll_positions,
+)
 from invisible_friend.gui.people_view import PeopleView
-from invisible_friend.gui.settings_dialog import SettingsDialog
+from invisible_friend.gui.settings_dialog import SettingsDialog, TypedAccount
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts, apply_ttk_styles, ui_scale
 from invisible_friend.gui.tour import GuidedTour
 from invisible_friend.gui.widgets import FlatButton, gift_icon, paragraph
@@ -57,6 +64,7 @@ class SantaApp:
         self.fonts = Fonts(root)
         apply_ttk_styles(root, self.fonts)
         enable_scrolling(root)
+        enable_shortcuts(root)
         self.catalog = Catalog(controller.data.language)
         self.icon = gift_icon(root)
         root.iconphoto(True, self.icon)
@@ -74,6 +82,7 @@ class SantaApp:
         self.tour: GuidedTour | None = None
         self.settings: SettingsDialog | None = None
         self.wait_notice: ThemedDialog | None = None
+        self.close_question: ConfirmDialog | None = None
         self.people = PeopleView(self)
         self.gift = GiftView(self)
         self.wishes = WishView(self)
@@ -151,7 +160,9 @@ class SantaApp:
             self.outdated = self.outdated or view == self.view
             return
         unsaved = self.gift.flush()
-        positions = scroll_positions(self.content) if view == self.view else []
+        same = view == self.view
+        positions = scroll_positions(self.content) if same else []
+        picked = picked_keys(self.content) if same else []
         self.view = view
         self.refresh_header()
         for name, tab in self.header.tabs.items():
@@ -163,6 +174,7 @@ class SantaApp:
         self.action_buttons = []
         self.outdated = False
         self.steps[view].build(self.content)
+        restore_picked(self.content, picked)
         restore_positions(self.content, positions)
         following = self._next()
         if following is None:
@@ -186,14 +198,35 @@ class SantaApp:
             self.header.tabs[view].set_state(step.state, self.t(step.key, **step.values))
 
     def close(self) -> None:
-        """Close the window; while emails are going out, say why it has to wait."""
-        if not self.busy:
-            self.gift.flush()
+        """
+        Close the window, asking first when something written would be lost.
+
+        While emails are going out, say why it has to wait.
+        """
+        if self.busy:
+            if self.wait_notice is None or not self.wait_notice.winfo_exists():
+                self.wait_notice = MessageDialog(
+                    self.root, self.fonts, self.catalog, self.t("errors.busy")
+                )
+            return
+        if self.settings is not None and self.settings.winfo_exists() and self.settings.unsaved():
+            self.settings.leave(self.close)
+            return
+        self.gift.flush()
+        lost = self.controller.unsaved_gifts()
+        if not lost:
             self.root.destroy()
-        elif self.wait_notice is None or not self.wait_notice.winfo_exists():
-            self.wait_notice = MessageDialog(
-                self.root, self.fonts, self.catalog, self.t("errors.busy")
+        elif self.close_question is None or not self.close_question.winfo_exists():
+            several = len(self.controller.data.events) > 1
+            problems = "\n\n".join(
+                f"«{event}»: {self.explain(problem)}" if several else self.explain(problem)
+                for event, problem in lost
             )
+            self.close_question = ConfirmDialog(
+                self.root, self.fonts, self.catalog, self.t("gui.close_gift_title"),
+                self.t("gui.close_gift", problems=problems), self.t("gui.close_anyway"),
+                self.root.destroy, "danger", cancel=self.t("gui.back_to_fix"),
+            )  # fmt: skip
 
     # -- windows -------------------------------------------------------------
 
@@ -201,16 +234,22 @@ class SantaApp:
         """The list of events, to open, create, rename or delete one."""
         if self.busy:
             return None
-        self.gift.flush()  # what was just typed belongs to the event still open
+        self.keep_gift()  # what was just typed belongs to the event still open
         return EventsDialog(self)
 
-    def open_settings(self) -> SettingsDialog | None:
-        """The account, the language and the folders."""
+    def open_settings(self, typed: TypedAccount | None = None) -> SettingsDialog | None:
+        """The account (as it was being `typed`, if it was), the language and the folders."""
         if self.busy:
             return None
-        self.gift.flush()
-        self.settings = SettingsDialog(self)
+        self.keep_gift()
+        self.settings = SettingsDialog(self, typed)
         return self.settings
+
+    def keep_gift(self) -> None:
+        """Save what is written in Gift before going on, or say that it cannot be."""
+        unsaved = self.gift.flush()
+        if unsaved:
+            self.say(unsaved, ok=False)
 
     def start_tour(self) -> None:
         """Open the guided tour (by itself on the first start, or from the settings)."""

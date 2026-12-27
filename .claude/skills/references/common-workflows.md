@@ -60,11 +60,14 @@
 2. Then the step or window it belongs to (`people_view`, `gift_view`, `draw_view`, `settings_dialog`...):
    a button that calls it — through `run_in_background()` for network work,
    with a `ConfirmDialog` before anything that emails people. One job at a time: while `busy`, no view
-   is rebuilt, so its disabled buttons stay disabled (`app.action_buttons` are the ones to disable).
+   is rebuilt, so its disabled buttons stay disabled (`app.action_buttons` are the ones to disable, and
+   all come back to life afterwards: one that is dead for another reason must not be among them).
+   A row of a list: `offer(row, key, on_open=button.invoke, ...)` gives it the shortcuts.
 3. Texts in both catalogues; colours/fonts from `gui/theme.py` (a new text/background pair goes into
    `TEXT_PAIRS`).
 4. Test: `tests/test_gui_controller.py` for the behaviour (SMTP patched); a smoke check in
-   `tests/test_gui_app.py` if the widgets are non-trivial.
+   `tests/test_gui_app.py` if the widgets are non-trivial (`tests/user_input.py` clicks and presses
+   keys: Tk's own `event_generate` does nothing on the hidden test window).
 - Gotcha: a result shown to the organiser goes behind a warning (`TextDialog(warning=...)`).
 
 ## Add a CLI flag

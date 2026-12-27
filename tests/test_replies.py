@@ -322,3 +322,27 @@ def test_an_unknown_charset_does_not_lose_the_reply() -> None:
 def test_the_marks_outlook_leaves_are_not_text(html: str) -> None:
     """The parser fails on some; and the end of a comment has to stay where it is."""
     assert html_to_text(html).strip() == "Un libro"
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Un libro\n-- \nAlice\n600 000 000", "Un libro"),
+        ("Un libro\n--\nAlice", "Un libro"),
+        ("Un libro\n\u2014\nAlice", "Un libro"),
+        ("--\nUn libro\nY té", "Un libro\nY té"),
+        ("\u2014\n\nUn libro", "Un libro"),
+        ("-- \nAlice\n600 000 000", ""),
+    ],
+    ids=[
+        "signature",
+        "signature without its space",
+        "signature under a dash",
+        "a line drawn before the ideas",
+        "a dash before the ideas",
+        "nothing but the signature",
+    ],
+)
+def test_a_line_of_dashes_cuts_the_signature_and_never_the_ideas(text: str, kept: str) -> None:
+    """Only the exact mark of a signature cuts with nothing above it."""
+    assert clean_reply(text) == kept

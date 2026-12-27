@@ -26,6 +26,7 @@ class GiftView:
         self.app = app
         self._pending: str | None = None
         self._fields: list[ttk.Widget] = []
+        self._event_id = ""  # whose details the fields hold
 
     def build(self, parent: tk.Frame) -> None:
         """Draw the view."""
@@ -35,7 +36,15 @@ class GiftView:
 
     def _form(self, parent: tk.Frame) -> None:
         app = self.app
-        gift = app.controller.data.gift
+        gift, draft = app.controller.data.gift, app.controller.gift_draft
+        self._event_id = app.controller.data.event.id
+        if draft is None:
+            day, month = str(gift.exchange_day), gift.exchange_month
+            minimum = str(gift.min_budget)
+            maximum = None if gift.max_budget is None else str(gift.max_budget)
+        else:  # what could not be saved is still there to be put right
+            day, month = draft.day, draft.month
+            minimum, maximum = draft.min_budget, draft.max_budget
         self.months = [app.t(f"months.{number}") for number in range(1, 13)]
         area = ScrollArea(parent)
         area.pack(fill="both", expand=True)
@@ -45,13 +54,11 @@ class GiftView:
             fill="x", pady=(0, SPACING["sm"])
         )
 
-        self.day = tk.StringVar(panel, value=str(gift.exchange_day))
-        self.month = tk.StringVar(panel, value=self.months[gift.exchange_month - 1])
-        self.minimum = tk.StringVar(panel, value=str(gift.min_budget))
-        self.maximum = tk.StringVar(
-            panel, value="" if gift.max_budget is None else str(gift.max_budget)
-        )
-        self.no_max = tk.BooleanVar(panel, value=gift.max_budget is None)
+        self.day = tk.StringVar(panel, value=day)
+        self.month = tk.StringVar(panel, value=self.months[month - 1])
+        self.minimum = tk.StringVar(panel, value=minimum)
+        self.maximum = tk.StringVar(panel, value=maximum or "")
+        self.no_max = tk.BooleanVar(panel, value=maximum is None)
 
         form = tk.Frame(panel, bg=PALETTE["surface"])
         form.pack(fill="x")
@@ -87,7 +94,9 @@ class GiftView:
         self._fields = [child for child in form.winfo_children() if isinstance(child, ttk.Widget)]
         self._sync_max_box()
 
-        self.problem = paragraph(panel, "", app.fonts, "body", "red_text", "surface")
+        self.problem = paragraph(
+            panel, self._problem_text(), app.fonts, "body", "red_text", "surface"
+        )
         self.problem.pack(fill="x", pady=(SPACING["sm"], 0))
         tk.Frame(panel, bg=PALETTE["border"], height=1).pack(fill="x", pady=SPACING["md"])
         label(panel, app.t("gui.gift_preview"), app.fonts, "section", "gold", "surface").pack(
@@ -137,16 +146,32 @@ class GiftView:
             self.app.root.after_cancel(self._pending)
             self._pending = None
 
+    def _problem_text(self) -> str:
+        """What is wrong with what is written, and what it goes back to; "" when nothing is."""
+        problem = self.app.controller.gift_problem()
+        return "" if problem is None else self.app.explain(problem)
+
+    def _on_screen(self) -> bool:
+        """Whether the fields are there, and hold the open event's details."""
+        return (
+            bool(self._fields)
+            and bool(self.max_box.winfo_exists())
+            and self._event_id == self.app.controller.data.event.id
+        )
+
     def flush(self) -> str:
         """
-        Save what was typed last, if anything; without it, do nothing.
+        Save what is written, if it is not saved already; without the view, do nothing.
+
+        What cannot be saved stays as it was typed (the controller keeps it), so it is
+        said again every time until it is put right.
 
         Returns:
             str: What is wrong with it, or "" (saved, or nothing to save)
         """
-        if self._pending is None:
-            return ""
         self._forget_pending()
+        if not self._on_screen():
+            return ""
         app, gift = self.app, self.app.controller.data.gift
         maximum = None if self.no_max.get() else self.maximum.get().strip() or None
         typed = (
@@ -158,16 +183,20 @@ class GiftView:
             None if gift.max_budget is None else str(gift.max_budget),
         )  # fmt: skip
         problem = ""
-        if typed != saved:
+        if typed == saved:
+            if app.controller.gift_draft is not None:
+                app.controller.drop_gift_draft()
+                app.refresh_header()
+        else:
             try:
                 app.controller.set_gift(*typed)
-            except InputError as e:
-                problem = app.t(e.key, **e.values)
+            except InputError:
+                problem = self._problem_text()
             except Exception as e:  # noqa: BLE001 - shown to the user
                 problem = app.explain(e)
-            else:
+            app.refresh_header()  # the days left may have changed, or there is something wrong
+            if not problem:
                 self._refresh_preview()
-                app.refresh_header()  # the days left may have changed
                 if typed[:2] != saved[:2]:
                     app.wishes.refresh()  # another date may be another exchange
                 app.say(app.t("gui.saved"))

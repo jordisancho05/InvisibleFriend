@@ -294,7 +294,7 @@ class InvisibleFriendApp:
             raise AlreadySentError(
                 f"The draw of {self.config.event.name!r} was already sent on "
                 f"{sent.created:%Y-%m-%d}. Sending again would give everybody a different "
-                "person. To send the same draw again, use History in the window "
+                "person. To send the same draw again, use the Draw step of the window "
                 "(invisible-friend-gui); to really make a new one, add --again"
             )
 
@@ -309,7 +309,7 @@ class InvisibleFriendApp:
         counts = tally(wishes.values())
         logger.info(
             "Ideas for the emails: %s people with ideas, %s not sure, %s without. "
-            "New replies are only read from the window (Ideas)",
+            "New replies are only read from the window (the Gift step)",
             counts["ideas"], counts["unsure"], counts["none"],
         )  # fmt: skip
 

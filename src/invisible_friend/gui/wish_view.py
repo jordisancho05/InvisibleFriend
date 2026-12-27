@@ -35,8 +35,8 @@ class WishDialog(ThemedDialog):
         catalog: Catalog,
         name: str,
         answers: Answers,
-        on_save: Callable[[str], object] | None,
-        on_restore: Callable[[], object] | None,
+        on_save: Callable[[str], bool] | None,
+        on_restore: Callable[[], bool] | None,
     ) -> None:
         """
         Build the dialog and show it.
@@ -44,8 +44,9 @@ class WishDialog(ThemedDialog):
         Args:
             name: Whose ideas they are
             answers: Their messages and the organiser's correction
-            on_save: Called with the corrected text; None once the ideas are locked
-            on_restore: Called to drop the correction; None once they are locked
+            on_save: Called with the corrected text, says whether it could be kept; None once
+                the ideas are locked
+            on_restore: Called to drop the correction, the same way; None once they are locked
         """
         super().__init__(parent, fonts, catalog, catalog.text("wishes.dialog_title", name=name))
         self.on_save = on_save
@@ -117,16 +118,14 @@ class WishDialog(ThemedDialog):
         return box
 
     def save(self) -> None:
-        """Keep the new wording; the same text is no correction."""
+        """Keep the new wording; the same text is no correction. If it fails, it stays here."""
         text = self.text.get("1.0", "end").strip()
-        self.close()
-        if self.on_save is not None and text != self.before.strip():
-            self.on_save(text)
+        if self.on_save is None or text == self.before.strip() or self.on_save(text):
+            self.close()
 
     def restore(self) -> None:
-        self.close()
-        if self.on_restore is not None:
-            self.on_restore()
+        if self.on_restore is None or self.on_restore():
+            self.close()
 
 
 # How each state is coloured: who still has to answer stays in the background.
@@ -259,6 +258,7 @@ class WishView:
             button.pack()
             self.see[found.name] = button
             app.action_buttons.append(button)
+            people.offer(row, found.name, on_open=button.invoke)
         if not self.rows:
             people.hint(app.t("wishes.empty"))
 
@@ -307,13 +307,17 @@ class WishView:
             app.message(app.explain(e))
             return None
 
-        def save(text: str) -> None:
-            if app.attempt(lambda: self.desk.correct(name, text), saved=False):
+        def save(text: str) -> bool:
+            kept = app.attempt(lambda: self.desk.correct(name, text), saved=False)
+            if kept:
                 app.say(app.t("wishes.corrected"))
+            return kept
 
-        def restore() -> None:
-            if app.attempt(lambda: self.desk.restore(name), saved=False):
+        def restore() -> bool:
+            kept = app.attempt(lambda: self.desk.restore(name), saved=False)
+            if kept:
                 app.say(app.t("wishes.restored"))
+            return kept
 
         return WishDialog(
             app.root, app.fonts, app.catalog, name, answers,
@@ -337,6 +341,11 @@ class WishView:
         app = self.app
         if not app.controller.has_credentials():
             app.message(app.t("errors.no_sender"))
+            return None
+        app.gift.flush()
+        problem = app.controller.gift_problem()
+        if problem is not None:  # the email says the date, and the budget
+            app.message(app.explain(problem))
             return None
 
         def start(names: list[str]) -> None:

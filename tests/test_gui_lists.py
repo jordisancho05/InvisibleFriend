@@ -4,20 +4,26 @@ They need a display and skip themselves without one, like `test_gui_app.py`.
 """
 
 import tkinter as tk
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
 from invisible_friend.gui.lists import (
     Column,
+    PickList,
     RowList,
     ScrollArea,
     Tags,
     TickBox,
+    enable_shortcuts,
+    picked_keys,
+    restore_picked,
     restore_positions,
     scroll_positions,
 )
-from invisible_friend.gui.theme import Fonts, apply_ttk_styles, tick_image
+from invisible_friend.gui.theme import PALETTE, Fonts, apply_ttk_styles, tick_image
+from invisible_friend.gui.widgets import FlatButton
+from tests.user_input import click, double_click, press
 
 
 @pytest.fixture
@@ -147,3 +153,199 @@ def test_tags_go_on_to_another_line_when_they_do_not_fit(window: tk.Toplevel) ->
 
     assert int(tags.cget("height")) >= 3 * one_line
     assert tags.texts == ["Alice", "Bob", "Charlie", "The Smiths"]
+
+
+class People:
+    """A list with a box, a name and a button in each row, which writes down what is done to it."""
+
+    def __init__(self, window: tk.Toplevel, *names: str) -> None:
+        self.done: list[tuple[str, str]] = []
+        fonts = Fonts(window)
+        self.list = RowList(window, fonts, [Column(), Column("Name", 1), Column()])
+        self.list.pack(fill="both", expand=True)
+        self.names: dict[str, tk.Label] = {}
+        self.boxes: dict[str, TickBox] = {}
+        self.buttons: dict[str, FlatButton] = {}
+        for name in names:
+            row = self.list.add_row()
+            self.boxes[name] = TickBox(
+                row.cell(0), True, self._note("box", name), surface=row.surface
+            )
+            self.names[name] = tk.Label(row.cell(1), text=name, bg=PALETTE[row.surface])
+            self.buttons[name] = FlatButton(
+                row.cell(2), "Remove", self._note("button", name), fonts, surface=row.surface
+            )
+            for widget in (self.boxes[name], self.names[name], self.buttons[name]):
+                widget.pack()
+            self.list.offer(
+                row, name, self._note("open", name), self._note("tick", name),
+                self._note("remove", name),
+            )  # fmt: skip
+        window.update()
+
+    def _note(self, what: str, name: str) -> Callable[[], None]:
+        return lambda: self.done.append((what, name))
+
+
+@pytest.fixture
+def people(root: tk.Tk, window: tk.Toplevel) -> People:
+    """Three rows, with the shortcuts on, as in the window."""
+    enable_shortcuts(root)
+    return People(window, "Alice", "Bob", "Charlie")
+
+
+def test_a_click_marks_the_row_the_keys_act_on(people: People) -> None:
+    """In its own colour, the only one of the list."""
+    first, second, _ = people.list.rows
+    click(people.names["Alice"])
+    assert picked_keys(people.list) == ["Alice"]
+    assert str(people.names["Alice"].cget("bg")) == PALETTE["surface_hover"]
+
+    click(people.names["Bob"])
+
+    assert people.list.picked is second
+    assert str(people.names["Alice"].cget("bg")) == PALETTE[first.surface] == PALETTE["surface"]
+    assert str(people.names["Bob"].cget("bg")) == PALETTE["surface_hover"]
+    assert people.done == [], "marking it does nothing to it"
+
+
+def test_the_buttons_of_a_marked_row_keep_their_colour(people: People) -> None:
+    """The colour of a button says what it does."""
+    button = people.buttons["Bob"]
+    before = str(button.cget("bg"))
+
+    people.list.pick_key("Bob")
+    assert str(button.cget("bg")) == before
+    assert str(button.cget("highlightbackground")) == PALETTE["surface_hover"]
+
+    people.list.pick(people.list.rows[0])
+    assert str(button.cget("highlightbackground")) == PALETTE["stripe"]
+
+
+def test_a_double_click_opens_a_row(people: People) -> None:
+    """Anywhere on it but on its box and its button, which have their own job."""
+    double_click(people.names["Bob"])
+    assert people.done == [("open", "Bob")]
+
+    people.done.clear()
+    double_click(people.boxes["Bob"])
+    double_click(people.buttons["Bob"])
+    assert ("open", "Bob") not in people.done
+
+
+def test_the_keys_act_on_the_marked_row(people: People) -> None:
+    """Enter opens it, Space ticks it and Del removes it; the arrows go to another one."""
+    click(people.names["Alice"])
+
+    press(people.list, "Return", "space", "Down", "space", "Down", "Down", "Delete", "Up")
+
+    assert people.done == [
+        ("open", "Alice"), ("tick", "Alice"), ("tick", "Bob"), ("remove", "Charlie"),
+    ]  # fmt: skip
+    assert picked_keys(people.list) == ["Bob"]
+
+
+def test_the_keys_do_nothing_with_no_row_marked(people: People) -> None:
+    """Del never picks somebody by itself."""
+    press(people.list, "Delete", "space", "Return")
+
+    assert people.done == []
+    press(people.list, "Down")
+    assert picked_keys(people.list) == ["Alice"], "the arrows begin with the first one"
+
+
+def test_enter_and_space_are_for_the_button_that_has_the_focus(people: People) -> None:
+    """Not for its row as well: one key would do two things."""
+    people.list.pick_key("Bob")
+
+    press(people.buttons["Bob"], "Return", "space")
+    assert people.done == [("button", "Bob"), ("button", "Bob")]
+
+    people.done.clear()
+    press(people.boxes["Bob"], "space")
+    assert people.done == [("box", "Bob")]
+
+
+def test_the_keys_work_when_nothing_has_the_focus(people: People, window: tk.Toplevel) -> None:
+    """As after a list is drawn again: they arrive at the window itself."""
+    press(window, "Delete")
+    assert people.done == []
+
+    people.list.pick_key("Bob")
+    press(window, "space")
+
+    assert people.done == [("tick", "Bob")]
+
+
+def test_a_key_written_in_a_field_is_not_for_the_list(people: People, window: tk.Toplevel) -> None:
+    """Deleting a letter must not delete a person."""
+    people.list.pick_key("Bob")
+    entry = tk.Entry(window)
+    entry.pack()
+
+    press(entry, "Delete", "space", "Return")
+
+    assert people.done == []
+
+
+def test_only_one_row_of_the_window_is_marked(people: People, window: tk.Toplevel) -> None:
+    """With two lists in sight, it is clear which one Del would act on."""
+    other = PickList(window)
+    other.pack()
+    row = RowList(other, Fonts(window), [Column("Name", 1)]).add_row()
+    other.offer(row, "Family")
+
+    people.list.pick_key("Alice")
+    other.pick(row)
+    assert people.list.picked is None
+    assert str(people.names["Alice"].cget("bg")) == PALETTE["surface"]
+
+    people.list.pick_key("Alice")
+    assert other.picked is None
+
+
+def test_a_row_allows_only_what_it_offers(people: People) -> None:
+    """A draw of the history can be opened, not deleted."""
+    row = people.list.rows[0]
+    people.list.offer(row, "Alice", on_open=row.on_open)
+
+    people.list.pick(row)
+    press(people.list, "Delete", "space", "Return")
+
+    assert people.done == [("open", "Alice")]
+    assert len(people.list.rows) == 3
+
+
+def test_the_marked_row_is_marked_again_when_the_list_is_drawn_again(
+    root: tk.Tk, window: tk.Toplevel
+) -> None:
+    """By who it is about, not by its place; and somebody who is gone leaves nobody marked."""
+    enable_shortcuts(root)
+    before = People(window, "Alice", "Bob", "Charlie")
+    before.list.pick_key("Bob")
+    kept = picked_keys(window)
+    before.list.destroy()
+
+    again = People(window, "Bob", "Charlie")
+    restore_picked(window, kept)
+    assert picked_keys(window) == ["Bob"]
+    again.list.destroy()
+
+    People(window, "Alice", "Charlie")
+    restore_picked(window, kept)
+    assert picked_keys(window) == [""]
+
+
+def test_the_arrows_bring_the_row_into_sight(root: tk.Tk, window: tk.Toplevel) -> None:
+    """In a long list the marked row is never one that cannot be seen."""
+    enable_shortcuts(root)
+    people = People(window, *(f"Person {number}" for number in range(40)))
+    people.list.pick_key("Person 0")
+    area = people.list.area
+    assert area.canvas.yview()[0] == 0
+
+    press(people.list, *["Down"] * 39)
+    window.update()
+
+    assert picked_keys(window) == ["Person 39"]
+    assert area.canvas.yview()[1] == pytest.approx(1, abs=0.05)

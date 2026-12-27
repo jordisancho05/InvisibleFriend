@@ -121,7 +121,7 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   `continues` and matching renamed people by address, or `[]` with `avoid_past_draws` off.
   `prune()` deletes the ones older than one calendar year, except those `previous()` still needs
   (up to one more year per draw it looks back), and `clear()` all of them (an event was deleted; the folder goes once
-  empty). `prune_all(root, clock)` prunes the root and every event folder under it. Only files
+  empty), returning the files another program would not let go. `prune_all(root, clock)` prunes the root and every event folder under it. Only files
   matching its own name pattern are touched.
 - `utils/logger.py` — `get_logger(name)` per module; `configure_logging(debug, log_dir, console)`
   attaches a UTF-8 console handler (unless `console=False`, the window's choice) and a rotating
@@ -129,6 +129,7 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 - `utils/file_handler.py` — `save_json` / `load_json` / `save_assignments` (UTF-8,
   `ensure_ascii=False`) and `write_text_atomically(path, text)` (owner-only temp file + `os.replace`,
   tried again `REPLACE_ATTEMPTS` times, like reading, while another program holds the file).
+  `delete(paths)` insists in the same way and returns what is left.
 
 ## Entry points
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)` wires `Config` → `PairValidator`
@@ -143,9 +144,12 @@ send in the event's history for a year (longer if the next draw must avoid it). 
 - `gui/controller.py` — `GuiController(paths, clock)`: loads the settings (a broken file is copied
   aside as `settings.broken-<stamp>.yaml` and the window starts empty), validates and autosaves every
   edit (participants and whether they take part, restrictions and groups with cascading renames/removals,
-  gift, language, sender), manages the events (`event_summaries()`, `switch_event()`,
+  gift, language, sender; one that cannot be saved is undone, in the ideas too), keeps what is wrong in
+  Gift as it was typed (`gift_draft`, one per event and only in memory; `gift_problem()` holds up the draw
+  and the request for ideas, `unsaved_gifts()` the closing), manages the events (`event_summaries()`, `switch_event()`,
   `create_event(name, copy_from)` — a deep copy that `continues` the original —, `rename_event()` keeping the id, and
-  `delete_event()` with its history, ideas and last draw; never the last one), switches the rule about
+  `delete_event()` with its history, ideas and last draw, returning the files that are left; never the
+  last one; a new event never takes an id that still has files), switches the rule about
   earlier draws (`set_avoid_past_draws()`, `past_draws_note()`) and the step for ideas
   (`set_ask_wishes()`), says which group leaves no possible draw (`group_problem()`), runs
   the test draw (never sent, never archived), the email preview, the real send (a NEW draw through
@@ -168,19 +172,22 @@ send in the event's history for a year (longer if the next draw must avoid it). 
   the footer (messages, progress and the way to the next step); network work on a daemon thread that
   reports through a queue polled with `after()`. `main()` (the `invisible-friend-gui` script, `gui.py`,
   `python -m invisible_friend.gui`) enables DPI awareness on Windows, logs to file only, adopts legacy
-  files and opens the window.
+  files and opens the window. `close()` asks first when a wrong value in Gift or an account typed in
+  Settings would be lost.
 - `gui/header.py` — `ChristmasHeader`: the present, the snow and the lights, drawn behind the open
   event's button, Settings and the three tabs.
 - The steps, each a class with `build(parent)` that the app calls on every `show()` / `refresh()`:
   `gui/people_view.py` (people, pairs, groups and the earlier-draws switch), `gui/gift_view.py` (date
   and budget; `flush()` saves what was typed last) and `gui/draw_view.py` (before sending: checklist,
-  tests and the send; afterwards: each delivery and resends; always: the earlier draws,
-  `RecordDialog`).
+  tests and the send; afterwards: each delivery, resends and the test emails; always: the earlier draws,
+  `RecordDialog`). `missing_account()` is the line shown instead of letting a resend fail.
 - Separate windows, modal, callback-driven `Toplevel`s: `gui/dialogs.py`, `gui/events_dialog.py`
   (`EventsDialog`), `gui/settings_dialog.py` (`SettingsDialog`: account, language, folders),
   `gui/groups_dialog.py` (`GroupDialog`), `gui/paste_dialog.py`. One may open over another.
-- `gui/lists.py` (`RowList`: rows of ordinary widgets, so each carries its own buttons; `ScrollArea`:
-  a bar only when needed), `gui/tour.py` (guided tour, Continue / Skip), `gui/widgets.py`
+- `gui/lists.py` (`PickList`: at most one marked row in each window, which the double click, Enter,
+  Space, Del and the arrows act on (`enable_shortcuts()`), marked again after a redraw
+  (`picked_keys()` / `restore_picked()`); `RowList`: a `PickList` with columns, whose rows are ordinary
+  widgets, so each carries its own buttons; `ScrollArea`: a bar only when needed), `gui/tour.py` (guided tour, Continue / Skip), `gui/widgets.py`
   (`FlatButton`, `card()`, `split()`, `paragraph()`, `table()`, `empty_hint()`, the window icon),
   `gui/theme.py` (`PALETTE`, `TEXT_PAIRS` checked at WCAG AA, `Fonts`, ttk "clam" styles, the ticked box).
 - Root: `run.bat|sh|command` find Python 3.11+ and call `scripts/launch.py`, which prepares `.venv`

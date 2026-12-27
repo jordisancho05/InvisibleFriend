@@ -41,7 +41,7 @@ invisible-friend-gui                       # window script (no console on Window
 - The default CLI run **does not send email**: `--send` is the only path that opens an SMTP
   connection, and the only one that reads `MAILSENDER` / `PASSWORD`. A dry run needs no `.env`.
 - `--send` stops when this exchange's draw already went out (`AlreadySentError`): resend it from the
-  window's History, or add `--again` to give everybody a different person.
+  window's Draw step, or add `--again` to give everybody a different person.
 - The JSON (`draws/<event>.json`), the history (`history/<event>/`, one file per real send,
   pruned after a year unless the next draw must avoid it) and the rotating `invisible_friend.log` live in the app data/log folders.
 - Without `--event` the CLI draws the event last opened in the window (`app.active_event`), or

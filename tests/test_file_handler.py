@@ -152,3 +152,58 @@ def test_a_file_held_for_good_is_an_error_and_keeps_the_old_one(
         FileHandler.write_text_atomically(path, "new: 1\n")
 
     assert path.read_text(encoding="utf-8") == "old: 1\n"
+
+
+def _held(*names: str) -> object:
+    """A `Path.unlink` that fails for some files, as when another program has them open."""
+    unlink = Path.unlink
+
+    def refuse(path: Path, missing_ok: bool = False) -> None:
+        if path.name in names:
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    return patch.object(Path, "unlink", refuse)
+
+
+def test_a_file_in_use_does_not_save_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything that can go goes, and whoever asked is told what is left."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    files = [tmp_path / name for name in ("a.json", "b.json", "c.json")]
+    for path in files:
+        path.write_text("{}", encoding="utf-8")
+
+    with _held("b.json"):
+        left = FileHandler.delete(files)
+
+    assert left == [files[1]]
+    assert [path.name for path in tmp_path.iterdir()] == ["b.json"]
+
+
+def test_a_file_that_is_not_there_counts_as_deleted(tmp_path: Path) -> None:
+    """An event that never sent a draw has no draw to delete."""
+    assert FileHandler.delete([tmp_path / "missing.json"]) == []
+
+
+def test_deleting_insists_while_a_file_is_held_for_an_instant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An antivirus having a look is over in no time."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    path = tmp_path / "data.json"
+    path.write_text("{}", encoding="utf-8")
+    unlink = Path.unlink
+    tries: list[Path] = []
+
+    def busy_at_first(path: Path, missing_ok: bool = False) -> None:
+        tries.append(path)
+        if len(tries) < REPLACE_ATTEMPTS:
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    with patch.object(Path, "unlink", busy_at_first):
+        assert FileHandler.delete([path]) == []
+
+    assert not path.exists()

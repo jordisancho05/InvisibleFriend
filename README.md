@@ -78,8 +78,8 @@ is missing.
 | Step | What it is for |
 |------|----------------|
 | **1. People** | The event's people: name, email and a box to tick for whether they **take part** this time. Add them one by one or [paste a whole list](#pasting-a-list); *Edit* changes or removes someone. Shows whom each person must not draw and how the last test email to them went. Beside it, who must not draw each other (both ways): **pairs**, or whole **groups** such as a family, and the switch *Do not repeat pairs from other draws* |
-| **2. Gift** | Exchange day and month, minimum and optional maximum budget, with the lines the email will carry. Beside it, [the ideas](#asking-for-gift-ideas): optional, with a switch per event |
-| **3. Draw** | A last look at everything, with a button to change whatever is not right, and the real send. Before it, if you like, a test draw (sends nothing; result behind a warning, email preview) and a test email (to everyone or to the people you tick). Once sent, it shows each person's delivery, and resends to one person or to everyone the **same** Secret Santa. The earlier draws are here too: they delete themselves after a year, except the ones the next draw still has to avoid |
+| **2. Gift** | Exchange day and month, minimum and optional maximum budget, with the lines the email will carry. Something that is not possible (a 31 February, a maximum below the minimum) stays as you wrote it, in red, and the draw cannot be sent until you correct it. Beside it, [the ideas](#asking-for-gift-ideas): optional, with a switch per event |
+| **3. Draw** | A last look at everything, with a button to change whatever is not right, and the real send. Before it, if you like, a test draw (sends nothing; result behind a warning, email preview) and a test email (to everyone or to the people you tick). Once sent, it shows each person's delivery, and resends to one person or to everyone the **same** Secret Santa; the test emails are still there. The earlier draws are here too: they delete themselves after a year, except the ones the next draw still has to avoid |
 
 Two more windows open from the header:
 
@@ -87,16 +87,28 @@ Two more windows open from the header:
   Epiphany: create one empty or as a copy of another, open, rename, delete (with its draws).
 - **Settings** has what they all share: the Gmail account and its app password (*Check account* signs
   in without sending anything), the language, the folders where your data lives and the tour again.
+  Remember to press *Save* after typing the account; if you forget, it asks before closing.
+
+In any list, a click marks a row and the shortcuts act on it:
+
+| Shortcut | What it does |
+|----------|--------------|
+| Double click or Enter | Opens the row: edit a person or a group, see somebody's ideas, open an event or an earlier draw |
+| Space | Ticks or unticks whether that person takes part |
+| Del | Removes the person, the group, the pair or the event (it asks first, except for a pair) |
+| ↑ ↓ | Marks the row above or below |
 
 The three steps always work on the event that the header names. Every
 change is saved at once. A real send always makes a **new** draw (the test draw may have been
-seen) and asks for confirmation first, naming the event. If a draw was already sent for this
+seen) and asks for confirmation first, with the event, the date, the budget, the sender and the language of
+the emails. If a draw was already sent for this
 exchange it warns you: a second one would give everybody a different person. It also points out two
 people with the same email address, because whoever reads it would see both results.
 
 The draw is saved in the history before the first email goes out. If the delivery is cut short
 (the connection drops, the computer turns off), **do not make another draw**: open Draw, see who is
-missing and press *Resend* next to their name.
+missing and press *Resend* next to their name. Resending needs the Gmail account in Settings, like
+everything that sends emails.
 
 ### Pasting a list
 

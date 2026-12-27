@@ -200,25 +200,38 @@ class WishStore:
         people = {**found.people, name: replace(answers, correction=correction)}
         self._save(replace(found, people=people))
 
-    def rename(self, old: str, new: str) -> None:
-        """Somebody's name changed: what they asked for is still theirs."""
-        found = self._load_unless_damaged()
-        if found is not None and old in found.people:
-            people = {new if name == old else name: a for name, a in found.people.items()}
-            self._save(replace(found, people=people))
+    def rename(self, old: str, new: str) -> WishRound | None:
+        """Somebody's name changed: what they asked for is still theirs.
 
-    def remove(self, name: str) -> None:
-        """Forget somebody who is no longer in the list."""
+        Returns what there was, for `put_back()`, or None when nothing had to change.
+        """
         found = self._load_unless_damaged()
-        if found is not None and name in found.people:
-            people = {other: a for other, a in found.people.items() if other != name}
-            self._save(replace(found, people=people))
+        if found is None or old not in found.people:
+            return None
+        people = {new if name == old else name: a for name, a in found.people.items()}
+        self._save(replace(found, people=people))
+        return found
 
-    def delete(self) -> None:
-        """Forget everything, damaged files too: the event was deleted."""
-        self.path.unlink(missing_ok=True)
-        for broken in self.path.parent.glob(f"{self.path.stem}.broken-*.json"):
-            broken.unlink(missing_ok=True)
+    def remove(self, name: str) -> WishRound | None:
+        """Forget somebody who is no longer in the list; returns the same as `rename()`."""
+        found = self._load_unless_damaged()
+        if found is None or name not in found.people:
+            return None
+        people = {other: a for other, a in found.people.items() if other != name}
+        self._save(replace(found, people=people))
+        return found
+
+    def put_back(self, before: WishRound) -> None:
+        """Undo a `rename()` or a `remove()`: the list of people could not be saved."""
+        self._save(before)
+
+    def delete(self) -> list[Path]:
+        """Forget everything, damaged files too: the event was deleted.
+
+        Returns the files that could not be deleted.
+        """
+        broken = self.path.parent.glob(f"{self.path.stem}.broken-*.json")
+        return FileHandler.delete([self.path, *broken])
 
     def _now(self) -> datetime:
         return self._clock().replace(microsecond=0)
@@ -242,7 +255,7 @@ class WishStore:
             raise WishesUnreadableError(f"The ideas in {name} cannot be read: {e}") from e
         damaged = (
             f"The ideas in {name} are damaged and cannot be read. Ask for them again in the "
-            "window (Ideas), or turn that step off to go on without them"
+            "window (the Gift step), or turn them off there to go on without them"
         )
         try:
             data = FileHandler.load_json(self.path)

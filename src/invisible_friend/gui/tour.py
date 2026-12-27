@@ -11,11 +11,15 @@ from __future__ import annotations
 import tkinter as tk
 from typing import TYPE_CHECKING
 
+from invisible_friend.exceptions import InvisibleFriendError
 from invisible_friend.gui.theme import PALETTE, SPACING
 from invisible_friend.gui.widgets import FlatButton, label
+from invisible_friend.utils.logger import get_logger
 
 if TYPE_CHECKING:
     from invisible_friend.gui.app import SantaApp
+
+logger = get_logger(__name__)
 
 # (step to open, catalogue key prefix); None keeps the one on screen.
 STEPS: tuple[tuple[str | None, str], ...] = (
@@ -101,5 +105,9 @@ class GuidedTour:
         if self.card is not None:
             self.card.destroy()
             self.card = None
-        self.app.controller.mark_tutorial_done()
         self.app.tour = None
+        try:
+            self.app.controller.mark_tutorial_done()
+        except InvisibleFriendError as e:
+            # Nothing to bother anybody with: the tour opens once more next time.
+            logger.warning("Could not note that the tour was seen: %s", e)

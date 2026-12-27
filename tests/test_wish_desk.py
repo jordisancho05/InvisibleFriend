@@ -4,6 +4,7 @@ Emails go to a patched `smtplib.SMTP_SSL` and replies come from a mailbox in mem
 """
 
 import imaplib
+import os
 import re
 import smtplib
 from collections.abc import Iterator
@@ -561,3 +562,50 @@ def test_a_request_that_went_out_is_never_reported_as_failed(
 
     assert (result.sent, result.failed) == (4, [])
     assert desk.current() is not None
+
+
+@contextmanager
+def _settings_in_use() -> Iterator[None]:
+    """The ideas can be written, but the list of people cannot."""
+    replace = os.replace
+
+    def refuse(source: Path, target: Path) -> None:
+        if target == app_paths().settings_file:
+            raise PermissionError(13, "in use")
+        replace(source, target)
+
+    with patch.object(file_handler, "REPLACE_WAIT", 0), patch("os.replace", refuse):
+        yield
+
+
+def test_the_ideas_go_back_when_the_people_cannot_be_saved(
+    control: GuiController, desk: WishDesk
+) -> None:
+    """Otherwise Alice would still be in the list, with her ideas under another name or gone."""
+    _ask(desk)
+    _answer(desk, ("Alice", "Una bufanda"))
+    before = desk.current()
+
+    with _settings_in_use():
+        with pytest.raises(InputError) as renamed:
+            control.update_person("Alice", "Alicia", "alicia@example.com")
+        with pytest.raises(InputError) as removed:
+            control.remove_person("Alice")
+
+    assert (_refused(renamed), _refused(removed)) == ("errors.save_failed", "errors.save_failed")
+    assert desk.current() == before
+    assert desk.rows()[0].excerpt == "Una bufanda"
+    assert _answer(desk, ("Alice", "Y un libro")) == ["Alice"], "and her code is still hers"
+
+
+def test_nobody_is_asked_with_a_wrong_gift_value(control: GuiController, desk: WishDesk) -> None:
+    """The request says the date and the budget: it would go out with the old ones."""
+    with pytest.raises(InputError):
+        control.set_gift("24", 12, "50", "20")
+
+    with patch("smtplib.SMTP_SSL") as mock_smtp, pytest.raises(InputError) as excinfo:
+        desk.ask(list(NAMES))
+
+    assert _refused(excinfo) == "gui.gift_wrong"
+    mock_smtp.assert_not_called()
+    assert desk.current() is None

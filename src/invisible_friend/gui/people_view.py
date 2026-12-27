@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING
 
 from invisible_friend.gui.dialogs import ConfirmDialog, PersonDialog, RestrictionDialog
 from invisible_friend.gui.groups_dialog import GroupDialog
-from invisible_friend.gui.lists import Column, Row, RowList, ScrollArea, Tags, TickBox
+from invisible_friend.gui.lists import (
+    Column,
+    PickList,
+    Row,
+    RowList,
+    ScrollArea,
+    Tags,
+    TickBox,
+)
 from invisible_friend.gui.paste_dialog import PasteDialog
 from invisible_friend.gui.theme import PALETTE, SPACING
 from invisible_friend.gui.widgets import FlatButton, card, label, paragraph, split
@@ -25,6 +33,7 @@ if TYPE_CHECKING:
 class PersonRow:
     """The parts of somebody's row that change without drawing the list again."""
 
+    row: Row
     tick: TickBox
     name: tk.Label
     email: tk.Label
@@ -84,7 +93,7 @@ class PeopleView:
 
     def _person_row(self, person: Person, apart: list[str]) -> PersonRow:
         app, name = self.app, person.name
-        row: Row = self.list.add_row()
+        row = self.list.add_row()
         tick = TickBox(row.cell(0), person.active, lambda: self.toggle_person(name), row.surface)
         tick.pack()
         who = paragraph(row.cell(1), name, app.fonts, "section", "text", row.surface)
@@ -101,7 +110,15 @@ class PeopleView:
         )  # fmt: skip
         edit.pack()
         app.action_buttons.append(edit)
-        return PersonRow(tick, who, email, notes, edit, [])
+        self.list.offer(
+            row, name, on_open=edit.invoke, on_toggle=lambda: self.toggle_person(name),
+            on_remove=self._unless_busy(lambda: self.remove_person(name)),
+        )  # fmt: skip
+        return PersonRow(row, tick, who, email, notes, edit, [])
+
+    def _unless_busy(self, action: Callable[[], object]) -> Callable[[], object]:
+        """What a key does with no button of its own: nothing while a job runs, like them."""
+        return lambda: None if self.app.busy else action()
 
     def update(self) -> None:
         """Say again what depends on who takes part, leaving the list where it is."""
@@ -128,7 +145,7 @@ class PeopleView:
         problem = app.controller.group_problem()
         self.problem.configure(text=app.t(problem.key, **problem.values) if problem else "")
         if problem:
-            self.problem.pack(fill="x", pady=(0, SPACING["sm"]), before=self.area)
+            self.problem.pack(fill="x", pady=(0, SPACING["sm"]), before=self.rules)
         else:
             self.problem.pack_forget()
         key, values = app.controller.past_draws_note()
@@ -140,9 +157,10 @@ class PeopleView:
         row.noted = notes
         for child in row.notes.winfo_children():
             child.destroy()
-        surface = next(name for name in ("surface", "stripe") if PALETTE[name] == row.name["bg"])
         for text, colour in notes:
-            paragraph(row.notes, text, self.app.fonts, "small", colour, surface).pack(fill="x")
+            paragraph(row.notes, text, self.app.fonts, "small", colour, row.row.surface).pack(
+                fill="x"
+            )
         if notes:
             row.notes.pack(fill="x")
         else:
@@ -252,7 +270,9 @@ class PeopleView:
             button.pack(side="left", padx=(0, SPACING["sm"]))
             app.action_buttons.append(button)
         self.problem = paragraph(panel, "", app.fonts, "body", "red_text", "surface")
-        self.area = ScrollArea(panel, "surface")
+        self.rules = PickList(panel)
+        self.rules.pack(fill="both", expand=True)
+        self.area = ScrollArea(self.rules, "surface")
         self.area.pack(fill="both", expand=True)
 
         event = app.controller.data.event
@@ -263,19 +283,26 @@ class PeopleView:
                 "surface",
             ).pack(fill="x")  # fmt: skip
         for group in event.groups:
-            self.group_buttons[group.name] = self._rule(
+            row, button = self._rule(
                 group.name, ", ".join(group.members), app.t("gui.edit_person"),
                 self._editor(group.name),
             )  # fmt: skip
+            self.group_buttons[group.name] = button
+            self.rules.offer(
+                row, f"group {group.name}", on_open=button.invoke,
+                on_remove=self._unless_busy(self._group_remover(group.name)),
+            )  # fmt: skip
         for first, second in event.restrictions:
-            self.pair_buttons[first, second] = self._rule(
+            row, button = self._rule(
                 app.t("gui.pair", first=first, second=second), "", app.t("gui.remove_pair"),
                 self._pair_remover(first, second),
             )  # fmt: skip
+            self.pair_buttons[first, second] = button
+            self.rules.offer(row, f"pair {first}\n{second}", on_remove=button.invoke)
 
     def _rule(
         self, title: str, details: str, action: str, command: Callable[[], object]
-    ) -> FlatButton:
+    ) -> tuple[Row, FlatButton]:
         """A group or a pair, with the button that changes it."""
         fonts = self.app.fonts
         row = tk.Frame(self.area.inner, bg=PALETTE["surface"])
@@ -286,7 +313,7 @@ class PeopleView:
         paragraph(row, title, fonts, "section", "text", "surface").pack(fill="x")
         if details:
             paragraph(row, details, fonts, "small", "text_muted", "surface").pack(fill="x")
-        return button
+        return Row("surface", row), button
 
     def _editor(self, group: str) -> Callable[[], object]:
         return lambda: self.edit_group(group)

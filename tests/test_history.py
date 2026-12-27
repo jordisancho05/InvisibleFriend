@@ -2,6 +2,9 @@
 
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from invisible_friend.history import (
     Delivery,
@@ -12,6 +15,7 @@ from invisible_friend.history import (
 )
 from invisible_friend.models import ConfigData, EventData, GiftDetails, Person, Wish
 from invisible_friend.paths import app_paths
+from invisible_friend.utils import file_handler
 
 DRAW = {"Alice": "Bob", "Bob": "Charlie", "Charlie": "Alice"}
 
@@ -402,3 +406,29 @@ def test_a_shared_mailbox_does_not_rename_anybody() -> None:
     people = [Person("Zoe", "bob@example.com"), Person("Yan", "bob@example.com")]
 
     assert record.with_current_names(people) == DRAW
+
+
+def test_clear_says_which_records_it_could_not_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record in use is told to the organiser: it says who gave to whom."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    clock = Clock(datetime(2025, 1, 6))
+    history = DrawHistory(tmp_path / "reyes", clock)
+    held = history.archive(DRAW, sent=3, failed=0, language="es").path
+    clock.moment = datetime(2026, 1, 6)
+    other = history.archive(DRAW, sent=3, failed=0, language="es").path
+    unlink = Path.unlink
+
+    def refuse(path: Path, missing_ok: bool = False) -> None:
+        if path == held:
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    with patch.object(Path, "unlink", refuse):
+        assert history.clear() == [held]
+
+    assert held.exists()
+    assert not other.exists()
+    assert history.clear() == [], "and it goes once nobody holds it"
+    assert not held.parent.exists()

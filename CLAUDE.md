@@ -153,11 +153,11 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   exchange, newest first, `current` last), `previous_draws(data, paths, clock)` = those of the open
   event with today's names (`[]` with the rule off); `prune()` deletes records
   older than a year, except those `previous()` needs (one more year each), and `clear()` all of them
-  (only files it names); `prune_all(root)` prunes every event's folder.
+  (only files it names; it returns the ones another program would not let go); `prune_all(root)` prunes every event's folder.
 - `utils/logger.py` — `configure_logging(debug, log_dir, console)`: handlers on the package logger,
   attached once; the log defaults to the app log folder; the window passes `console=False`.
-  `utils/file_handler.py` — JSON save/load and `write_text_atomically(path, text)` (owner-only);
-  both insist while another program holds the file.
+  `utils/file_handler.py` — JSON save/load, `write_text_atomically(path, text)` (owner-only) and
+  `delete(paths)` (returns what is left); all insist while another program holds the file.
 - `__main__.py` — `InvisibleFriendApp(config_path, paths, event, clock)`: the only place that builds the draw's rules
   (`PairValidator(event.forbidden_pairs())`); refuses an oversized group by name; draws the event's players
   avoiding `previous_draws()` (`overlap` = what gave way, logged as a warning with no names);
@@ -166,7 +166,9 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   exchange (`AlreadySentError`) unless `again`;
   `parse_args()` / `main()` (`--send`, `--again`, `--debug` | `--hide-draw`, `--config`, `--event`,
   `--output`, `--version`), which adopts legacy files and prunes every history first.
-- `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave, events (open,
+- `gui/` — `controller.py` (`GuiController`: every edit, validation, autosave (an edit that cannot be
+  saved is undone), what is wrong in Gift (`gift_draft`: kept as typed until it is put right; meanwhile
+  neither the draw nor the request for ideas goes out), events (open,
   create or copy, rename, delete with their history), a pasted list (`add_people()`, one save), who
   takes part, groups and `group_problem()`, the switch for avoiding
   earlier draws and its note, test draw, send, test
@@ -182,7 +184,8 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
   email went; the tests; the earlier draws). Separate windows, modal and callback-driven:
   `dialogs.py`, `events_dialog.py`, `settings_dialog.py` (account, language, folders),
   `groups_dialog.py`, `paste_dialog.py` (wrong lines stay with their reason). Pieces: `lists.py`
-  (`RowList`, whose rows carry their own buttons, `ScrollArea`), `widgets.py` (`FlatButton`: Labels,
+  (`PickList`: one marked row in the window for the double click and the keys; `RowList`, whose rows
+  carry their own buttons; `ScrollArea`), `widgets.py` (`FlatButton`: Labels,
   because `tk.Button` ignores colours on macOS), `tour.py` (guided tour),
   `theme.py` (palette with WCAG-checked pairs, fonts, ttk "clam" styles).
 - Root: `run.bat|sh|command` (find Python 3.11+, no logic of their own) → `scripts/launch.py`
@@ -196,6 +199,9 @@ and `.env.example` document them). Full commands: `.claude/skills/references/com
 - The window's logic goes in `GuiController` and is tested there; the views only map clicks to
   controller calls. Network work runs on a worker thread, one job at a time; only the Tk thread
   touches widgets, and no view is rebuilt while a job runs.
+- A list's row offers its shortcuts with `offer()`, which call the row's own button (`.invoke`): what a
+  dead button would not do, neither does the key. A wrong value in Gift and an account typed but not
+  saved are not lost without asking first (`SantaApp.close()`, `SettingsDialog.leave()`).
 - Sizes in pixels are given at 100 % and multiplied by `ui_scale()` (`label(wrap=)` and `table()`
   already do it). Colours, fonts and paddings come from `gui/theme.py`; a new (text, background) pair goes into
   `TEXT_PAIRS` and must clear 4.5:1.

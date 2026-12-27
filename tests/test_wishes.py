@@ -387,3 +387,49 @@ def test_damaged_ideas_are_forgotten_after_a_year_too(clock: Clock) -> None:
     with patch.object(FileHandler, "load_json", side_effect=InvisibleFriendError("in use")):
         prune_wishes(paths, clock)
     assert store.path.is_file()
+
+
+@pytest.mark.parametrize("change", ["rename", "remove"])
+def test_a_change_in_the_people_can_be_undone(store: WishStore, change: str) -> None:
+    """The ideas change first: if the list of people cannot be saved, they go back."""
+    _answer(store, "Alice", "Un libro")
+    before = store.current(GIFT)
+
+    found = store.rename("Alice", "Alicia") if change == "rename" else store.remove("Alice")
+    assert store.current(GIFT) != before
+    assert found == before
+    assert found is not None
+    store.put_back(found)
+
+    assert store.current(GIFT) == before
+
+
+def test_somebody_nobody_asked_leaves_nothing_to_undo(store: WishStore) -> None:
+    """Nothing was written, so there is nothing to put back."""
+    assert store.rename("Charlie", "Carlos") is None
+    assert store.remove("Charlie") is None
+
+
+def test_deleting_the_ideas_says_what_is_left(
+    store: WishStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A damaged copy goes too, and a file in use is told instead of forgotten."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    broken = store.path.with_name("navidad.broken-2026-12-01.json")
+    broken.write_text("{", encoding="utf-8")
+    other = store.path.with_name("reyes.json")
+    other.write_text("{}", encoding="utf-8")
+    unlink = Path.unlink
+
+    def refuse(path: Path, missing_ok: bool = False) -> None:
+        if path == store.path:
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    with patch.object(Path, "unlink", refuse):
+        assert store.delete() == [store.path]
+
+    assert not broken.exists()
+    assert other.exists(), "the ideas of another event are not touched"
+    assert store.delete() == []
+    assert not store.path.exists()

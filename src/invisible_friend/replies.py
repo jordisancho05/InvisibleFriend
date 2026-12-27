@@ -65,6 +65,9 @@ _SIGNATURE = re.compile(
     re.IGNORECASE,
 )
 
+# The line mail programs put above a signature: with a space at the end, which nobody types.
+_SIGNATURE_LINE = "-- "
+
 _BLOCKS = {"p", "div", "tr", "ul", "ol", "table", "h1", "h2", "h3", "h4", "h5", "h6"}
 _SKIPPED = {"head", "style", "script", "title", "blockquote"}
 
@@ -189,14 +192,20 @@ def _whole_characters(text: str) -> str:
 def clean_reply(text: str) -> str:
     """Leave only what the person wrote: no quoted original, no signature of the phone."""
     lines = [
-        line.replace("\xa0", " ").replace("\u200b", "").rstrip()
-        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        line if line == _SIGNATURE_LINE else line.rstrip()
+        for line in text.replace("\xa0", " ")
+        .replace("\u200b", "")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .split("\n")
     ]
     lines = _without_quotes(lines)
     for index, line in enumerate(lines):
-        if line in ("--", "—"):  # a signature starts here
-            lines = lines[:index]
-            break
+        if line in (_SIGNATURE_LINE, "--", "—"):
+            if line == _SIGNATURE_LINE or any(above.strip() for above in lines[:index]):
+                lines = lines[:index]  # a signature starts here
+                break
+            lines[index] = ""  # a line drawn before their ideas: what follows is theirs
     kept = "\n".join(line for line in lines if not _SIGNATURE.fullmatch(line))
     kept = re.sub(r"\n{3,}", "\n\n", kept).strip()
     return kept if len(kept) <= MAX_LENGTH else f"{kept[:MAX_LENGTH].rstrip()}…"

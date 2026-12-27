@@ -297,12 +297,13 @@ class ConfirmDialog(ThemedDialog):
         confirm: str,
         on_confirm: Callable[[], object],
         kind: str = "primary",
+        cancel: str = "",
     ) -> None:
         super().__init__(parent, fonts, catalog, title)
         self.on_confirm = on_confirm
         label(self.body, message, fonts, "body", wrap=420).pack(fill="x")
         self.buttons(
-            (self.t("gui.cancel"), self.close, "secondary"),
+            (cancel or self.t("gui.cancel"), self.close, "secondary"),
             (confirm, self.confirm, kind),
         )
         self.present()

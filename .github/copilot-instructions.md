@@ -89,20 +89,23 @@ ruff check . ; mypy src           # lint + types
 - `history.py` — `DrawHistory`: dated records per event (`history/<id>`) with per-person
   delivery, resend updates, `current(gift)`, `previous()` / `previous_draws()` (what a new draw
   avoids), pruned after a year unless the next draw needs them.
-- `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes).
+- `utils/` — `configure_logging(debug, log_dir, console)`; `FileHandler` (JSON, atomic owner-only writes, `delete()`).
 - `__main__.py` — `InvisibleFriendApp` (`deliver()` archives before the first email, then each outcome;
   a second draw for the same exchange needs `--again`) + CLI. Builds the draw's rules from
   `forbidden_pairs()` and refuses an oversized group by name.
 - `gui/` — `controller.py` and `wish_desk.py` (all logic, no Tk; `tab_states()`, `checklist()` and
-  `trials()` say how each step stands), `app.py` (three steps, footer, worker threads), `header.py`
+  `trials()` say how each step stands; an edit that cannot be saved is undone; a wrong value in Gift
+  waits as `gift_draft` and holds up the draw and the request for ideas), `app.py` (three steps, footer, worker threads), `header.py`
   (snow, open event, tabs), the steps `people_view.py`, `gift_view.py` + `wish_view.py` and
   `draw_view.py`, the separate windows `dialogs.py`, `events_dialog.py`, `settings_dialog.py`,
-  `groups_dialog.py`, `paste_dialog.py`, and `lists.py`, `tour.py`, `widgets.py`, `theme.py`.
+  `groups_dialog.py`, `paste_dialog.py`, and `lists.py` (`PickList`: the marked row and its
+  shortcuts), `tour.py`, `widgets.py`, `theme.py`.
 
 ## Conventions
 - Read config from `Config` / `GuiController`, not scattered `os.getenv`. New code logs via
   `get_logger(__name__)`, not `print`. Type-hint new public functions (`disallow_untyped_defs`).
 - Window logic lives in `GuiController` (tested without Tk); colours and fonts come from `theme.py`.
+  A row's shortcuts call its own button. A wrong value in Gift or an unsaved account asks before being lost.
 - Raise the project's own exceptions, chained with `raise ... from e`. Layering points downward only.
 - **Domain invariants**: single cycle, no fixed points, everyone gives and receives once, symmetric
   restrictions, no two members of a group together; earlier draws may give way (said without names), restrictions and groups never; a resend reuses the archived draw

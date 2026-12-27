@@ -5,11 +5,12 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from invisible_friend.gui.controller import EventSummary
 from invisible_friend.gui.dialogs import ConfirmDialog, EventDialog, ThemedDialog
-from invisible_friend.gui.lists import Column, RowList
+from invisible_friend.gui.lists import Column, RowList, picked_keys, restore_picked
 from invisible_friend.gui.theme import PALETTE, SPACING, ui_scale
 from invisible_friend.gui.widgets import FlatButton, label, paragraph
 from invisible_friend.templates.email_template import EmailTemplate
@@ -49,6 +50,7 @@ class EventsDialog(ThemedDialog):
 
     def fill(self) -> None:
         """List the events (again, after changing one)."""
+        picked = picked_keys(self.holder)
         for child in self.holder.winfo_children():
             child.destroy()
         app = self.app
@@ -91,7 +93,9 @@ class EventsDialog(ThemedDialog):
                 button.pack(fill="x")
                 buttons.append(button)
             buttons[0].set_enabled(not event.current)
-            self.rows[event.id] = EventRow(*buttons)
+            self.rows[event.id] = shown = EventRow(*buttons)
+            listed.offer(row, event.id, on_open=shown.open.invoke, on_remove=shown.remove.invoke)
+        restore_picked(self.holder, picked)
 
     def _info(self, event: EventSummary) -> str:
         return self.t(
@@ -154,8 +158,13 @@ class EventsDialog(ThemedDialog):
             return None
 
         def remove() -> None:
-            app.attempt(lambda: app.controller.delete_event(event.id))
+            left: list[Path] = []
+            app.attempt(lambda: left.extend(app.controller.delete_event(event.id)))
             self.fill()
+            if left:
+                # Real names and addresses are in there: it is not for the log alone.
+                files = "\n".join(str(path) for path in left)
+                app.message(app.t("gui.event_files_left", name=event.name, files=files))
 
         return ConfirmDialog(
             app.root, app.fonts, app.catalog, app.t("gui.confirm_title"),

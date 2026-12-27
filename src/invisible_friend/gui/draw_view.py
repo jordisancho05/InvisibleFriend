@@ -10,11 +10,11 @@ import tkinter as tk
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from invisible_friend.exceptions import InvisibleFriendError
+from invisible_friend.exceptions import InvisibleFriendError, WishesUnreadableError
 from invisible_friend.gui.controller import BatchResult, SendResult, Step, mask_email
 from invisible_friend.gui.dialogs import ConfirmDialog, RecipientsDialog, TextDialog, ThemedDialog
 from invisible_friend.gui.header import STATE_MARKS, present_picture
-from invisible_friend.gui.lists import Column, RowList, ScrollArea
+from invisible_friend.gui.lists import Column, PickList, Row, RowList, ScrollArea
 from invisible_friend.gui.theme import PALETTE, SPACING, ui_scale
 from invisible_friend.gui.widgets import FlatButton, card, label, paragraph, split
 from invisible_friend.history import DrawRecord
@@ -39,15 +39,29 @@ class RecordDialog(ThemedDialog):
         )
         self.people, self.resend = self.view.recipient_list(self.body, record, self.resend_one)
         scale = ui_scale(app.root)
+        self.account = self.view.missing_account(self.body, self.add_account)
         rows = min(max(len(self.people), 3), 7)
         self.people.area.canvas.configure(width=round(660 * scale), height=round(40 * scale) * rows)
         self.people.pack(fill="both", expand=True)
         self.actions = self.buttons(
             (app.t("gui.close"), self.close, "secondary"),
             (app.t("gui.show_draw"), self.reveal, "secondary"),
-            (app.t("gui.resend_all"), self.resend_all, "secondary"),
         )
+        self.everybody = FlatButton(
+            self.actions, app.t("gui.resend_all"), self.resend_all, app.fonts
+        )
+        self.everybody.pack(
+            side="right", padx=(SPACING["sm"], 0), before=self.actions.pack_slaves()[0]
+        )
+        if self.account is not None:
+            for button in (self.everybody, *self.resend.values()):
+                button.set_enabled(False)
         self.present()
+
+    def add_account(self) -> None:
+        """Make way for the settings: with the account there, the draw can be opened again."""
+        self.close()
+        self.view.app.open_settings()
 
     def reveal(self) -> TextDialog:
         return self.view.reveal_draw(self.record.assignments)
@@ -70,10 +84,12 @@ class DrawView:
         self.earlier: list[FlatButton] = []  # one per draw of `records`
         self.resend: dict[str, FlatButton] = {}  # one per person of the draw just sent
         self.send_button: FlatButton | None = None
+        self.account: FlatButton | None = None  # to add it, when sending again needs it
 
     def build(self, parent: tk.Frame) -> None:
         """Draw the view: what to do before sending, or how what was sent went."""
         self.checks, self.trials, self.earlier, self.resend = {}, {}, [], {}
+        self.account = None
         sent = self.app.controller.current_draw()
         left, right = split(parent, 5, 3)
         side = ScrollArea(right)
@@ -83,6 +99,7 @@ class DrawView:
             self._trials(side.inner)
         else:
             self._sent(left, sent)
+            self._test_emails(side.inner)
             self._repeat(side.inner)
         self._earlier(side.inner, sent)
 
@@ -173,36 +190,58 @@ class DrawView:
         paragraph(panel, app.t("gui.try_title"), app.fonts, "title", "gold", "surface").pack(
             fill="x"
         )
-        tried = app.controller.test_draw is not None
-        first = self._trial(panel, steps["test_draw"])
-        second = self._trial(panel, steps["test_email"])
-        for name, row, key, action in (
-            ("draw", first, "gui.test_draw", self.test_draw),
-            ("result", first, "gui.show_result", self.show_test_result),
-            ("email", first, "gui.show_email", self.show_email_preview),
-            ("all", second, "gui.test_email_all", self.ask_test_emails),
-            ("some", second, "gui.test_email_some", self.pick_test_emails),
-        ):
-            button = self.trials[name] = app.button(row, app.t(key), action, size="small")
-            button.pack(side="left", padx=(0, SPACING["sm"]))
-        for name in ("draw", "all", "some"):
-            app.action_buttons.append(self.trials[name])
+        self._trial_name(panel, steps["test_draw"])
+        self._trial(
+            panel, steps["test_draw"],
+            ("draw", "gui.test_draw", self.test_draw),
+            ("result", "gui.show_result", self.show_test_result),
+            ("email", "gui.show_email", self.show_email_preview),
+        )  # fmt: skip
         for name in ("result", "email"):
-            self.trials[name].set_enabled(tried)
+            self.trials[name].set_enabled(app.controller.test_draw is not None)
+        app.action_buttons.append(self.trials["draw"])
+        self._trial_name(panel, steps["test_email"])
+        self._trial_email(panel, steps["test_email"])
 
-    def _trial(self, parent: tk.Frame, step: Step) -> tk.Frame:
-        """The name of a test and how it went; returns the row for its buttons."""
+    def _test_emails(self, parent: tk.Frame) -> None:
+        """The test email once the draw is sent: a corrected address is worth trying."""
         app = self.app
-        colour = {"done": "green_text", "missing": "red_text"}.get(step.state, "text_muted")
+        step = next(step for step in app.controller.trials() if step.id == "test_email")
+        panel = card(parent)
+        panel.pack(fill="x", padx=(0, SPACING["xs"]), pady=(0, SPACING["md"]))
+        paragraph(
+            panel, app.t("gui.step_test_email"), app.fonts, "title", "gold", "surface"
+        ).pack(fill="x")  # fmt: skip
+        self._trial_email(panel, step)
+
+    def _trial_email(self, parent: tk.Frame, step: Step) -> None:
+        self._trial(
+            parent, step,
+            ("all", "gui.test_email_all", self.ask_test_emails),
+            ("some", "gui.test_email_some", self.pick_test_emails),
+        )  # fmt: skip
+        self.app.action_buttons += [self.trials["all"], self.trials["some"]]
+
+    def _trial_name(self, parent: tk.Frame, step: Step) -> None:
+        app = self.app
         paragraph(
             parent, app.t(f"gui.step_{step.id}"), app.fonts, "section", "text", "surface"
         ).pack(fill="x", pady=(SPACING["md"], 0))  # fmt: skip
+
+    def _trial(
+        self, parent: tk.Frame, step: Step, *buttons: tuple[str, str, Callable[[], object]]
+    ) -> None:
+        """How a test went and its buttons, each a (name in `trials`, text, action)."""
+        app = self.app
+        colour = {"done": "green_text", "missing": "red_text"}.get(step.state, "text_muted")
         paragraph(
             parent, app.t(step.key, **step.values), app.fonts, "small", colour, "surface"
         ).pack(fill="x", pady=(0, SPACING["sm"]))  # fmt: skip
         row = tk.Frame(parent, bg=PALETTE["surface"])
         row.pack(fill="x")
-        return row
+        for name, key, action in buttons:
+            button = self.trials[name] = app.button(row, app.t(key), action, size="small")
+            button.pack(side="left", padx=(0, SPACING["sm"]))
 
     def test_draw(self) -> None:
         try:
@@ -315,41 +354,56 @@ class DrawView:
         if len(event.players) < 2:
             app.message(app.t("errors.not_enough_people"))
             return None
-        problem = controller.group_problem()
+        app.gift.flush()
+        problem = controller.group_problem() or controller.gift_problem()
         if problem is not None:
             app.message(app.explain(problem))
             return None
         sent = controller.current_draw()
         if sent is not None:
-            # A second draw contradicts the first: everybody would get another person.
-            return ConfirmDialog(
-                app.root, app.fonts, app.catalog, app.t("gui.confirm_again_title"),
-                app.t(
-                    "gui.confirm_again",
-                    event=event.name,
-                    day=sent.created.day,
-                    month=sent.created.month,
-                ),
-                app.t("gui.yes_again"), self.start_send,
-            )  # fmt: skip
+            return self._confirm_again(sent)
         if app.wishes.desk.to_read():
             app.wishes.read_before_send()  # it asks to confirm afterwards
             return None
         return self.confirm_send()
 
-    def confirm_send(self, note: str = "") -> ConfirmDialog:
+    def confirm_send(self, note: str = "") -> ConfirmDialog | None:
         """The last question before the real delivery; `note` is added to it."""
-        app, event = self.app, self.app.controller.data.event
-        message = app.t(
-            "gui.confirm_send",
+        return self._confirm(
+            "gui.confirm_send_title", "gui.confirm_send", "gui.yes_send", "success", note
+        )
+
+    def _confirm_again(self, sent: DrawRecord) -> ConfirmDialog | None:
+        """The same for a second draw, which contradicts the first: everybody gets another one."""
+        return self._confirm(
+            "gui.confirm_again_title", "gui.confirm_again", "gui.yes_again", "primary",
+            day=sent.created.day, month=sent.created.month,
+        )  # fmt: skip
+
+    def _confirm(
+        self, title: str, question: str, yes: str, kind: str, note: str = "", **values: object
+    ) -> ConfirmDialog | None:
+        """Ask before a real delivery, with everything the emails will say in view."""
+        app, controller = self.app, self.app.controller
+        event = controller.data.event
+        try:
+            unasked = event.ask_wishes and app.wishes.desk.current() is None
+        except WishesUnreadableError as e:
+            app.message(app.explain(e))  # it would go out without anybody's ideas
+            return None
+        text = app.t(
+            question,
             event=event.name,
             count=len(event.players),
-            sender=mask_email(app.controller.sender() or ""),
+            sender=mask_email(controller.sender() or ""),
+            gift=controller.gift_text(),
+            language=controller.language_name(),
+            **values,
         )
+        notes = [note, app.t("wishes.send_not_asked") if unasked else ""]
         return ConfirmDialog(
-            app.root, app.fonts, app.catalog, app.t("gui.confirm_send_title"),
-            f"{message}\n\n{note}" if note else message,
-            app.t("gui.yes_send"), self.start_send, "success",
+            app.root, app.fonts, app.catalog, app.t(title),
+            "\n\n".join([text, *filter(None, notes)]), app.t(yes), self.start_send, kind,
         )  # fmt: skip
 
     def start_send(self) -> None:
@@ -382,15 +436,31 @@ class DrawView:
             bar, app.t("gui.resend_all"), lambda: self.ask_resend_all(record)
         )  # fmt: skip
         everybody.pack(side="left")
-        app.action_buttons.append(everybody)
         app.button(
             bar, app.t("gui.show_draw"), lambda: self.reveal_draw(record.assignments)
         ).pack(side="left", padx=SPACING["sm"])  # fmt: skip
+        self.account = self.missing_account(parent, app.open_settings)
         people, self.resend = self.recipient_list(
             parent, record, lambda name: self.ask_resend_one(record, name)
         )
-        app.action_buttons += self.resend.values()
+        for button in (everybody, *self.resend.values()):
+            if self.account is None:
+                app.action_buttons.append(button)
+            else:
+                button.set_enabled(False)
         people.pack(fill="both", expand=True)
+
+    def missing_account(self, parent: tk.Frame, on_add: Callable[[], object]) -> FlatButton | None:
+        """Why nothing can be sent again, with a button to fix it; None with an account."""
+        app = self.app
+        if app.controller.has_credentials():
+            return None
+        row = tk.Frame(parent, bg=PALETTE["bg"])
+        row.pack(fill="x", pady=(0, SPACING["md"]))
+        button = app.button(row, app.t("gui.add_account"), on_add, "gold", "small")
+        button.pack(side="right", padx=(SPACING["md"], 0))
+        paragraph(row, app.t("gui.resend_blocked"), app.fonts, "body", "red_text").pack(fill="x")
+        return button
 
     def recipient_list(
         self, parent: tk.Frame, record: DrawRecord, on_resend: Callable[[str], object]
@@ -452,6 +522,16 @@ class DrawView:
             panel, app.t("gui.send_again"), self.ask_send, "secondary", "normal"
         )
         self.send_button.pack(anchor="w")
+        # The ideas are the ones already sent: only the rest can be in the way.
+        missing = [
+            app.t(step.key, **step.values)
+            for step in app.controller.checklist()
+            if step.state == "missing" and step.id != "wishes"
+        ]
+        if missing:
+            paragraph(
+                panel, "\n".join(missing), app.fonts, "small", "red_text", "surface"
+            ).pack(fill="x", pady=(SPACING["sm"], 0))  # fmt: skip
 
     # -- earlier draws -------------------------------------------------------
 
@@ -472,9 +552,12 @@ class DrawView:
         paragraph(panel, app.t(help_key), app.fonts, "small", "text_muted", "surface").pack(
             fill="x", pady=(SPACING["xs"], 0)
         )
+        draws = PickList(panel)
+        if self.records:
+            draws.pack(fill="x", pady=(SPACING["sm"], 0))
         for record in self.records:
-            row = tk.Frame(panel, bg=PALETTE["surface"])
-            row.pack(fill="x", pady=(SPACING["md"], 0))
+            row = tk.Frame(draws, bg=PALETTE["surface"], padx=SPACING["xs"], pady=SPACING["xs"])
+            row.pack(fill="x", pady=(SPACING["xs"], 0))
             button = FlatButton(
                 row, app.t("gui.view_draw"), self._opener(record), app.fonts, surface="surface",
                 size="small",
@@ -482,6 +565,7 @@ class DrawView:
             button.pack(side="right", anchor="n", padx=(SPACING["sm"], 0))
             app.action_buttons.append(button)
             self.earlier.append(button)
+            draws.offer(Row("surface", row), record.path.name, on_open=button.invoke)
             paragraph(row, self.when(record), app.fonts, "section", "text", "surface").pack(
                 fill="x"
             )

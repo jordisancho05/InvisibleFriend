@@ -8,12 +8,13 @@ import sys
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
 from invisible_friend.gui.controller import InputError, mask_email
-from invisible_friend.gui.dialogs import ThemedDialog
+from invisible_friend.gui.dialogs import ConfirmDialog, ThemedDialog
 from invisible_friend.gui.theme import PALETTE, SPACING
 from invisible_friend.gui.widgets import FlatButton, card, entry, label
 from invisible_friend.i18n import available_languages
@@ -25,13 +26,30 @@ APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
 WRAP = 560
 
 
+@dataclass(frozen=True)
+class TypedAccount:
+    """The account form as it was left, for the window that takes the place of this one."""
+
+    address: str
+    password: str
+    show_password: bool = False
+
+
 class SettingsDialog(ThemedDialog):
     """Settings; the account is saved with its button, the language as soon as it is chosen."""
 
-    def __init__(self, app: SantaApp) -> None:
+    def __init__(self, app: SantaApp, typed: TypedAccount | None = None) -> None:
+        """
+        Open the window.
+
+        Args:
+            app: The window it belongs to
+            typed: What the account form holds; without it, the account that is saved
+        """
         super().__init__(app.root, app.fonts, app.catalog, app.t("gui.settings_title"))
         self.app = app
-        self._account()
+        self.question: ConfirmDialog | None = None
+        self._account(typed or self._saved_account())
         self._language()
         self._folders()
         row = self.buttons((app.t("gui.close"), self.close, "secondary"))
@@ -50,9 +68,46 @@ class SettingsDialog(ThemedDialog):
     def _heading(self, parent: tk.Misc, key: str) -> tk.Label:
         return label(parent, self.t(key), self.fonts, "title", "gold", "surface")
 
+    # -- closing it ----------------------------------------------------------
+
+    def _saved_account(self) -> TypedAccount:
+        return TypedAccount(self.app.controller.sender() or "", os.environ.get("PASSWORD", ""))
+
+    def unsaved(self) -> bool:
+        """Whether the account on screen is another than the one saved."""
+        saved = self._saved_account()
+        return (self.address.get(), self.password.get()) != (saved.address, saved.password)
+
+    def close(self) -> None:
+        """Close the window, asking first when the account was changed and not saved."""
+        self.leave()
+
+    def leave(self, then: Callable[[], object] | None = None) -> None:
+        """
+        Close the window and go on with `then`.
+
+        With an account written and not saved it asks before: going back to it leaves
+        everything as it was, `then` included.
+        """
+        if self.question is not None and self.question.winfo_exists():
+            self.question.close()
+        if self.unsaved():
+            self.question = ConfirmDialog(
+                self, self.fonts, self.catalog, self.t("gui.leave_account_title"),
+                self.t("gui.leave_account"), self.t("gui.leave_account_yes"),
+                lambda: self._go(then), "danger", cancel=self.t("gui.leave_account_no"),
+            )  # fmt: skip
+        else:
+            self._go(then)
+
+    def _go(self, then: Callable[[], object] | None) -> None:
+        super().close()
+        if then is not None:
+            then()
+
     # -- the account ---------------------------------------------------------
 
-    def _account(self) -> None:
+    def _account(self, shown: TypedAccount) -> None:
         controller = self.app.controller
         panel = self._section("gui.sender_title")
         label(
@@ -68,11 +123,12 @@ class SettingsDialog(ThemedDialog):
         form = tk.Frame(panel, bg=PALETTE["surface"])
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
-        self.address = tk.StringVar(form, value=controller.sender() or "")
-        self.password = tk.StringVar(form, value=os.environ.get("PASSWORD", ""))
-        self.show_password = tk.BooleanVar(form, value=False)
+        self.address = tk.StringVar(form, value=shown.address)
+        self.password = tk.StringVar(form, value=shown.password)
+        self.show_password = tk.BooleanVar(form, value=shown.show_password)
         self.address_entry = entry(form, self.address, self.fonts)
         self.password_entry = entry(form, self.password, self.fonts, show="•")
+        self._mask_password()
         for row, (key, field) in enumerate(
             (("gui.field_sender", self.address_entry), ("gui.field_password", self.password_entry))
         ):
@@ -82,10 +138,7 @@ class SettingsDialog(ThemedDialog):
             field.grid(row=row, column=1, sticky="we", pady=SPACING["xs"])
         ttk.Checkbutton(
             form, text=self.t("gui.show_password"), variable=self.show_password,
-            style="Santa.TCheckbutton",
-            command=lambda: self.password_entry.configure(
-                show="" if self.show_password.get() else "•"
-            ),
+            style="Santa.TCheckbutton", command=self._mask_password,
         ).grid(row=1, column=2, sticky="w", padx=(SPACING["md"], 0))  # fmt: skip
 
         bar = tk.Frame(panel, bg=PALETTE["surface"])
@@ -106,6 +159,9 @@ class SettingsDialog(ThemedDialog):
         else:
             self.say(self.t("gui.sender_missing"), "gold")
 
+    def _mask_password(self) -> None:
+        self.password_entry.configure(show="" if self.show_password.get() else "•")
+
     def say(self, text: str, colour: str = "green_text") -> None:
         """How the account stands, under its form."""
         self.status.configure(text=text, fg=PALETTE[colour])
@@ -118,6 +174,9 @@ class SettingsDialog(ThemedDialog):
         except Exception as e:  # noqa: BLE001 - shown to the user
             self.say(app.explain(e), "red_text")
             return False
+        saved = self._saved_account()  # without the spaces around it
+        self.address.set(saved.address)
+        self.password.set(saved.password)
         app.refresh()
         self.say(self.t("gui.sender_saved"))
         return True
@@ -125,8 +184,7 @@ class SettingsDialog(ThemedDialog):
     def check_account(self) -> None:
         """Sign in with what is on screen, saving it first, and send nothing."""
         controller = self.app.controller
-        known = (controller.sender() or "", os.environ.get("PASSWORD", ""))
-        saved = controller.has_credentials() and known == (self.address.get(), self.password.get())
+        saved = controller.has_credentials() and not self.unsaved()
         if not saved and not self.save_account():
             return
         self.say(self.t("gui.checking"), "text_muted")
@@ -154,17 +212,19 @@ class SettingsDialog(ThemedDialog):
         self.language_box.bind("<<ComboboxSelected>>", lambda _event: self.change_language())
 
     def change_language(self) -> None:
-        """Turn the window into another language, this dialog included."""
-        code = {name: code for code, name in available_languages().items()}[self.language.get()]
+        """Turn the window into another language, this dialog included; what was typed stays."""
+        languages = available_languages()
+        code = {name: code for code, name in languages.items()}[self.language.get()]
         if code == self.app.controller.data.language:
             return
         try:
             self.app.change_language(code)
         except InputError as e:
+            self.language.set(languages[self.app.controller.data.language])
             self.app.message(self.app.explain(e))
             return
-        self.close()
-        self.app.open_settings()
+        typed = TypedAccount(self.address.get(), self.password.get(), self.show_password.get())
+        self._go(lambda: self.app.open_settings(typed))
 
     def _folders(self) -> None:
         panel = self._section("gui.folders")
@@ -194,8 +254,7 @@ class SettingsDialog(ThemedDialog):
         return lambda: open_folder(folder)
 
     def start_tour(self) -> None:
-        self.close()
-        self.app.start_tour()
+        self.leave(self.app.start_tour)
 
 
 def open_folder(folder: Path) -> None:

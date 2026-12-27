@@ -58,19 +58,20 @@ Pinvisiblefriend/
 │       │   ├── groups_dialog.py  # Create or edit a group (a family...)
 │       │   ├── paste_dialog.py # The box to paste a list of participants
 │       │   ├── tour.py       # Guided tour (Continue / Skip)
-│       │   ├── lists.py      # RowList (rows with their own buttons), ScrollArea
+│       │   ├── lists.py      # PickList / RowList (rows with buttons and shortcuts), ScrollArea
 │       │   ├── widgets.py    # FlatButton, card, split, paragraph, table, window icon
 │       │   ├── theme.py      # Palette (WCAG-checked), fonts, ttk styles
 │       │   └── __main__.py   # python -m invisible_friend.gui
 │       └── utils/
 │           ├── logger.py         # get_logger() + configure_logging(debug, log_dir, console)
-│           └── file_handler.py   # FileHandler: JSON save/load, atomic writes
+│           └── file_handler.py   # FileHandler: JSON save/load, atomic writes, delete
 ├── tests/
 │   ├── conftest.py           # Fixtures; autouse: INVISIBLE_FRIEND_HOME → temp folder
 │   ├── test_paths.py / test_history.py / test_i18n.py
 │   ├── test_config.py / test_models.py / test_validators.py / test_secret_santa.py
 │   ├── test_email_service.py / test_email_template.py / test_file_handler.py / test_logger.py
 │   ├── mailbox.py            # An in-memory IMAP mailbox for the tests
+│   ├── user_input.py         # Clicks and keys on widgets, with the test window out of sight
 │   ├── test_replies.py / test_reply_service.py / test_wishes.py / test_wish_desk.py
 │   ├── test_main.py          # Pins that the default run never sends email
 │   ├── test_groups.py        # Groups, from the settings file to the window
