@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
 ### Added
 - **Gift ideas by email**, an optional step with a switch per event (`ask_wishes` in `settings.yaml`),
   off by default: with it off the draw and its emails are the same as before. From the **Gift** step
@@ -49,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing), and a button at the bottom goes on to the next one. Everything the sections did is
   still here, except trying the draw again once the real one is sent:
   - *People* also has the pairs and groups who must not draw each other: a pair can now be edited too,
-    instead of removing it and adding another. Each person's row has its
-    own box to tick, whom they must not draw and a button to edit them.
+    instead of removing it and adding another. Each person's row has its own box to tick, whom they
+    must not draw and a button to edit them.
   - *Gift* saves the date and the budget as they are typed, and has the ideas beside them.
   - *Draw* looks everything over before the real send, with a button to change whatever is not right,
     and then shows how each email went, with a button to resend it. The tests and the earlier draws
@@ -340,7 +342,8 @@ First stable release.
 - pytest suite covering the validators, the assignment service and the email service.
 - `pyproject.toml` with the runtime dependencies, a `dev` extra and SemVer versioning.
 
-[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jordisancho05/InvisibleFriend/releases/tag/v1.2.0
 [1.1.0]: https://github.com/jordisancho05/InvisibleFriend/compare/v1.0.0...v1.1.0
