@@ -6,6 +6,8 @@ No test opens a socket: `smtplib.SMTP_SSL` is always patched and bulk sends use
 
 import logging
 import smtplib
+from email import message_from_string, policy
+from email.message import EmailMessage
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,8 +18,8 @@ from invisible_friend.exceptions import (
     LoginRejectedError,
     ServerUnreachableError,
 )
-from invisible_friend.models import GiftDetails
-from invisible_friend.services.email_service import EmailService
+from invisible_friend.models import GiftDetails, Wish
+from invisible_friend.services.email_service import WISHES_HEADER, EmailService
 from invisible_friend.utils.logger import PACKAGE_LOGGER
 
 
@@ -193,6 +195,56 @@ def test_the_logs_never_name_the_receiver(
     logged = "\n".join(record.getMessage() for record in caplog.records)
     assert "Alice" in logged, "the recipient is still traceable"
     assert "Bob" not in logged, "the receiver leaked into the log"
+
+
+def _bodies(mock_smtp: MagicMock) -> dict[str, EmailMessage]:
+    """Recipient -> the message handed to the patched server."""
+    connection = mock_smtp.return_value.__enter__.return_value
+    return {
+        call.args[1]: message_from_string(call.args[2], policy=policy.default)
+        for call in connection.sendmail.call_args_list
+    }
+
+
+@patch("smtplib.SMTP_SSL")
+def test_each_giver_reads_what_their_own_receiver_asked_for(
+    mock_smtp: MagicMock, email_service: EmailService, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Swapping them would spoil two presents; and the words never go to the log."""
+    wishes = {"Alice": Wish("ideas", ("Una bufanda",))}
+
+    with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER):
+        email_service.send_assignments(DRAW, PEOPLE, wishes=wishes)
+
+    bodies = {to: message.get_content() for to, message in _bodies(mock_smtp).items()}
+    assert "Una bufanda" in bodies["bob@example.com"]
+    assert "Una bufanda" not in bodies["alice@example.com"]
+    assert "Bob no ha dicho" in bodies["alice@example.com"], "nothing is known of Bob"
+    assert "bufanda" not in caplog.text
+
+
+@patch("smtplib.SMTP_SSL")
+def test_asking_for_ideas_marks_the_email_and_names_nobody_else(
+    mock_smtp: MagicMock, email_service: EmailService
+) -> None:
+    """The mark keeps the app from taking its own email for a reply."""
+    events: list[object] = []
+
+    result = email_service.send_wish_requests(
+        PEOPLE,
+        lambda name: f"BCDFGH-{len(name)}",
+        progress=lambda done, total: events.append((done, total)),
+        on_delivery=lambda name, delivered: events.append((name, delivered)),
+        on_session=lambda: events.append("signed in"),
+    )
+
+    messages = _bodies(mock_smtp)
+    assert result == (2, 0)
+    assert events == ["signed in", ("Alice", True), (1, 2), ("Bob", True), (2, 2)]
+    assert "BCDFGH-5" in str(messages["alice@example.com"]["Subject"])
+    assert "BCDFGH-3" in str(messages["bob@example.com"]["Subject"])
+    assert all(message[WISHES_HEADER] for message in messages.values())
+    assert "Bob" not in messages["alice@example.com"].get_content()
 
 
 def test_simulated_bulk_send_does_not_touch_the_network(email_service: EmailService) -> None:

@@ -7,7 +7,7 @@ name belongs in the inbox, not in `logs/`.
 
 import smtplib
 import ssl
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from email.message import EmailMessage
 
@@ -17,7 +17,7 @@ from invisible_friend.exceptions import (
     ServerUnreachableError,
 )
 from invisible_friend.i18n import DEFAULT_LANGUAGE
-from invisible_friend.models import GiftDetails
+from invisible_friend.models import GiftDetails, Wish
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.logger import get_logger
 
@@ -26,6 +26,9 @@ logger = get_logger(__name__)
 # Seconds to wait for the server at each step. Without a limit a dead network
 # would keep a delivery (and the window, which waits for it) hanging for ever.
 SMTP_TIMEOUT = 30
+
+# Marks the emails that ask for ideas, so that a copy of one is never taken for a reply.
+WISHES_HEADER = "X-Invisible-Friend"
 
 
 class EmailService:
@@ -172,6 +175,7 @@ class EmailService:
         person_name: str,
         assigned_person: str,
         connection: smtplib.SMTP_SSL | None = None,
+        wish: Wish | None = None,
     ) -> bool:
         """
         Send the email with the Secret Santa assignment.
@@ -181,6 +185,7 @@ class EmailService:
             person_name: Name of the recipient
             assigned_person: Name of their secret friend
             connection: An already authenticated session to reuse
+            wish: What the secret friend would like; None when nobody was asked
 
         Returns:
             True if it was sent successfully
@@ -188,7 +193,9 @@ class EmailService:
         Raises:
             EmailError: If sending fails (raised by `send_email`, not re-wrapped)
         """
-        body = EmailTemplate.render_body(person_name, assigned_person, self.gift, self.language)
+        body = EmailTemplate.render_body(
+            person_name, assigned_person, self.gift, self.language, wish
+        )
         email = self.create_email(recipient, EmailTemplate.subject(self.language), body)
         return self.send_email(recipient, email, connection)
 
@@ -200,6 +207,7 @@ class EmailService:
         progress: Callable[[int, int], None] | None = None,
         on_delivery: Callable[[str, bool], None] | None = None,
         on_session: Callable[[], None] | None = None,
+        wishes: Mapping[str, Wish] | None = None,
     ) -> tuple[int, int]:
         """
         Send emails to multiple people over a single SMTP session.
@@ -212,6 +220,7 @@ class EmailService:
             on_delivery: Called with (person_name, delivered) right after each attempt
             on_session: Called once signed in, before the first email goes out. If it
                 raises, nothing is sent
+            wishes: What each person would like, by name; None when nobody was asked
 
         Returns:
             Tuple (successful, failed)
@@ -221,7 +230,9 @@ class EmailService:
         """
 
         def send_one(name: str, recipient: str, connection: smtplib.SMTP_SSL | None) -> None:
-            self.send_assignment(recipient, name, assignments[name], connection)
+            receiver = assignments[name]
+            wish = None if wishes is None else wishes.get(receiver, Wish("none"))
+            self.send_assignment(recipient, name, receiver, connection, wish)
 
         return self._send_many(
             list(assignments), emails, send_one, "Email", simulate, progress, on_delivery,
@@ -256,6 +267,46 @@ class EmailService:
 
         return self._send_many(
             list(emails), emails, send_one, "Test email", False, progress, on_delivery
+        )
+
+    def send_wish_requests(
+        self,
+        emails: dict[str, str],
+        reference: Callable[[str], str],
+        reminder: bool = False,
+        progress: Callable[[int, int], None] | None = None,
+        on_delivery: Callable[[str, bool], None] | None = None,
+        on_session: Callable[[], None] | None = None,
+    ) -> tuple[int, int]:
+        """
+        Ask people by email what they would like to get; they answer by replying.
+
+        Args:
+            emails: Dict {name: email}
+            reference: Name -> the code in the subject that tells whose reply it is;
+                called after `on_session`
+            reminder: Whether it is the second email, for whoever has not answered
+            progress: Called with (done, total) after each recipient
+            on_delivery: Called with (person_name, delivered) right after each attempt
+            on_session: Called once signed in, before the first email goes out
+
+        Returns:
+            Tuple (successful, failed)
+
+        Raises:
+            EmailError: If the SMTP session cannot be opened at all
+        """
+
+        def send_one(name: str, recipient: str, connection: smtplib.SMTP_SSL | None) -> None:
+            subject = EmailTemplate.wishes_subject(reference(name), reminder, self.language)
+            body = EmailTemplate.render_wishes_body(name, self.gift, reminder, self.language)
+            email = self.create_email(recipient, subject, body)
+            email[WISHES_HEADER] = "wishes"
+            self.send_email(recipient, email, connection)
+
+        label = "Ideas reminder" if reminder else "Ideas request"
+        return self._send_many(
+            list(emails), emails, send_one, label, False, progress, on_delivery, on_session
         )
 
     def _send_many(

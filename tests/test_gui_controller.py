@@ -9,6 +9,7 @@ import smtplib
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from email import message_from_string, policy
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -18,9 +19,10 @@ from invisible_friend.exceptions import AssignmentError, EmailError
 from invisible_friend.gui.controller import GuiController, InputError, mask_email
 from invisible_friend.history import DrawHistory
 from invisible_friend.i18n import Catalog
-from invisible_friend.models import GiftDetails
+from invisible_friend.models import ConfigData, GiftDetails
 from invisible_friend.paths import app_paths
 from invisible_friend.services.secret_santa import Overlap, SecretSantaService, overlap
+from invisible_friend.utils import file_handler
 
 PEOPLE = [
     ("Alice", "alice@example.com"),
@@ -159,6 +161,40 @@ def test_a_restriction_is_removed_whichever_order_it_is_named(family: GuiControl
     family.remove_restriction("Bob", "Alice")
 
     assert saved().restrictions == []
+
+
+def test_a_restriction_is_edited_where_it_is(family: GuiController) -> None:
+    """It keeps its place in the list, and saving it as it was is no mistake."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Diana")
+
+    family.update_restriction(("Bob", "Alice"), "Alice", "Charlie")
+    assert saved().restrictions == [["Alice", "Charlie"], ["Charlie", "Diana"]]
+
+    family.update_restriction(("Charlie", "Diana"), "Charlie", "Diana")
+    assert saved().restrictions == [["Alice", "Charlie"], ["Charlie", "Diana"]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "key"),
+    [
+        ("Alice", "Alice", "errors.restriction_same"),
+        ("Alice", "Nobody", "errors.unknown_person"),
+        ("Diana", "Charlie", "errors.restriction_exists"),
+    ],
+)
+def test_editing_a_restriction_validates_the_pair(
+    family: GuiController, first: str, second: str, key: str
+) -> None:
+    """As when it was added: the one there was stays."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Diana")
+
+    with pytest.raises(InputError) as excinfo:
+        family.update_restriction(("Alice", "Bob"), first, second)
+
+    assert error_key(excinfo) == key
+    assert family.data.restrictions == [["Alice", "Bob"], ["Charlie", "Diana"]]
 
 
 def test_the_gift_details_are_parsed_from_the_form(controller: GuiController) -> None:
@@ -801,6 +837,7 @@ def test_the_events_are_listed_with_who_takes_part_and_their_draws(
     "change",
     [
         lambda c: c.add_restriction("Alice", "Bob"),
+        lambda c: c.update_restriction(("Charlie", "Diana"), "Alice", "Bob"),
         lambda c: c.remove_restriction("Charlie", "Diana"),
         lambda c: c.add_person("Eve", "eve@example.com"),
         lambda c: c.remove_person("Diana"),
@@ -810,6 +847,7 @@ def test_the_events_are_listed_with_who_takes_part_and_their_draws(
     ],
     ids=[
         "restriction",
+        "restriction edited",
         "restriction removed",
         "added",
         "removed",
@@ -862,7 +900,13 @@ def _send_tests(controller: GuiController, refused: str = "") -> None:
 
 
 def _steps(controller: GuiController) -> dict[str, tuple[str, str]]:
-    return {step.id: (step.state, step.key) for step in controller.draw_steps()}
+    """Everything the Draw step shows: what goes out, the tests, and the draw itself."""
+    steps = [*controller.checklist(), *controller.trials(), controller.tab_states()["draw"]]
+    return {step.id: (step.state, step.key) for step in steps}
+
+
+def _tabs(controller: GuiController) -> dict[str, tuple[str, str]]:
+    return {tab: (step.state, step.key) for tab, step in controller.tab_states().items()}
 
 
 def test_the_outcome_of_a_test_email_is_remembered(family: GuiController) -> None:
@@ -918,18 +962,22 @@ def test_a_damaged_window_state_is_as_good_as_none(family: GuiController) -> Non
 
 
 def test_the_steps_say_what_is_missing(controller: GuiController) -> None:
-    """An empty event with no sender: two steps in red, and sending waits for them."""
+    """An empty event with no sender: two things in red, and the draw waits for them."""
     assert _steps(controller) == {
         "people": ("missing", "errors.not_enough_people"),
+        "gift": ("done", "gui.gift_min"),
+        "wishes": ("todo", "wishes.step_off"),
         "sender": ("missing", "gui.sender_missing"),
         "test_draw": ("todo", "gui.step_test_draw_todo"),
         "test_email": ("todo", "gui.step_test_email_todo"),
-        "send": ("todo", "gui.step_send_blocked"),
+        "draw": ("todo", "gui.tab_draw_people"),
     }
+    assert not controller.ready_to_email()
 
 
 def test_the_steps_follow_the_work(family: GuiController) -> None:
     """People, sender, tests and the real delivery tick themselves off."""
+    assert _steps(family)["draw"] == ("missing", "gui.tab_draw_account")
     family.save_sender("sender@gmail.com", "app-password")
     family.run_test_draw()
     with patch("smtplib.SMTP_SSL"):
@@ -938,10 +986,12 @@ def test_the_steps_follow_the_work(family: GuiController) -> None:
     _send_tests(family, refused="bob@example.com")
     assert _steps(family) == {
         "people": ("done", "gui.step_people_done"),
+        "gift": ("done", "gui.gift_min"),
+        "wishes": ("todo", "wishes.step_off"),
         "sender": ("done", "gui.step_sender_done"),
         "test_draw": ("done", "gui.step_test_draw_done"),
         "test_email": ("missing", "gui.step_test_email_failed"),
-        "send": ("todo", "gui.step_send_todo"),
+        "draw": ("todo", "gui.tab_draw_ready"),
     }
 
     _send_tests(family)
@@ -949,24 +999,111 @@ def test_the_steps_follow_the_work(family: GuiController) -> None:
         family.send()
 
     assert _steps(family)["test_email"] == ("done", "gui.step_test_email_done")
-    assert _steps(family)["send"] == ("done", "gui.step_send_done")
+    assert _steps(family)["draw"] == ("done", "gui.tab_draw_sent")
 
 
 def test_the_last_step_points_at_whoever_did_not_get_it(sent_draw: GuiController) -> None:
     """Bob's email bounced: the draw is out, but not finished."""
-    step = sent_draw.draw_steps()[-1]
+    assert _tabs(sent_draw)["draw"] == ("missing", "gui.tab_draw_failed")
+    record = sent_draw.current_draw()
+    assert record is not None
+    assert record.undelivered() == ["Bob"]
 
-    assert (step.state, step.key) == ("missing", "gui.step_send_partial")
-    assert (step.values["pending"], step.values["count"]) == (1, len(PEOPLE))
+    with patch("smtplib.SMTP_SSL"):
+        sent_draw.resend(record, ["Bob"])
+
+    assert _tabs(sent_draw)["draw"] == ("done", "gui.tab_draw_sent")
 
 
-def test_every_step_reads_well_in_both_languages(sent_draw: GuiController) -> None:
-    """Each text gets every value it asks for."""
-    for step in sent_draw.draw_steps():
+def _reads_well(controller: GuiController) -> None:
+    """Each text gets every value it asks for, in both languages."""
+    steps = [*controller.checklist(), *controller.trials(), *controller.tab_states().values()]
+    for step in steps:
         for code in ("es", "en"):
             text = Catalog(code).text(step.key, **step.values)
             assert text != step.key
             assert "{" not in text
+
+
+def test_every_step_reads_well_in_both_languages(
+    controller: GuiController, sent_draw: GuiController
+) -> None:
+    """At each point of the way, from an empty event to a draw already sent."""
+    _reads_well(sent_draw)
+
+    controller.create_event("Reyes")
+    _reads_well(controller)
+    for name, email in PEOPLE:
+        controller.add_person(name, email)
+    controller.set_gift(6, 1, 20, 20)
+    controller.run_test_draw()
+    controller.set_ask_wishes(True)
+    _reads_well(controller)
+    controller.add_group("Everybody", [name for name, _ in PEOPLE])
+    _reads_well(controller)
+
+
+def test_the_tabs_say_how_each_step_stands(controller: GuiController) -> None:
+    """The line under each of the window's three steps."""
+    assert _tabs(controller) == {
+        "people": ("missing", "gui.tab_people_few"),
+        "gift": ("done", "gui.gift_min"),
+        "draw": ("todo", "gui.tab_draw_people"),
+    }
+
+    for name, email in PEOPLE:
+        controller.add_person(name, email)
+    controller.set_active("Diana", False)
+
+    people = controller.tab_states()["people"]
+    assert (people.state, people.key) == ("done", "gui.people_count")
+    assert people.values == {"active": 3, "count": 4}
+    assert _tabs(controller)["draw"] == ("missing", "gui.tab_draw_account")
+
+    controller.add_group("Gil", ["Alice", "Bob"])
+    assert _tabs(controller)["people"] == ("missing", "gui.tab_people_group")
+    assert _tabs(controller)["draw"] == ("todo", "gui.tab_draw_people")
+
+    controller.set_active("Diana", True)
+    controller.save_sender("sender@gmail.com", "app-password")
+    assert _tabs(controller)["draw"] == ("todo", "gui.tab_draw_ready")
+    assert controller.ready_to_email()
+
+
+@pytest.mark.parametrize(
+    ("maximum", "key", "words"),
+    [
+        (None, "gui.gift_min", ("20",)),
+        (20, "gui.gift_fixed", ("20",)),
+        (35, "gui.gift_range", ("20", "35")),
+    ],
+)
+def test_the_gift_tab_says_the_date_and_the_budget(
+    controller: GuiController, maximum: int | None, key: str, words: tuple[str, ...]
+) -> None:
+    """As the emails will say them, in the language of the event."""
+    controller.set_gift(6, 1, 20, maximum)
+
+    step = controller.tab_states()["gift"]
+
+    assert step.key == key
+    text = Catalog("es").text(step.key, **step.values)
+    assert "6 de enero" in text
+    assert all(word in text for word in words)
+
+
+def test_each_person_carries_what_keeps_them_apart(family: GuiController) -> None:
+    """Their groups first and then the other half of each of their pairs."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Alice")
+    family.add_group("Gil", ["Alice", "Diana"])
+
+    assert family.kept_apart() == {
+        "Alice": ["Gil", "Bob", "Charlie"],
+        "Bob": ["Alice"],
+        "Charlie": ["Alice"],
+        "Diana": ["Gil"],
+    }
 
 
 def test_last_years_draw_does_not_count_as_this_years(family: GuiController) -> None:
@@ -1004,7 +1141,7 @@ def test_a_shared_address_is_pointed_out_without_blocking(family: GuiController)
 
     assert family.shares_address_with("Alice") == ["Bob"]
     assert family.shares_address_with("Charlie") == []
-    step = family.draw_steps()[0]
+    step = family.checklist()[0]
     assert (step.state, step.key) == ("done", "gui.step_people_shared")
     for code in ("es", "en"):
         assert "Alice, Bob" in Catalog(code).text(step.key, **step.values)
@@ -1116,3 +1253,220 @@ def test_deleting_an_event_in_the_middle_keeps_the_chain(family: GuiController) 
 
     family.delete_event(first)
     assert saved().event.continues is None
+
+
+def test_a_wrong_gift_value_is_kept_as_it_was_typed(family: GuiController) -> None:
+    """Leaving the step loses nothing: what was written waits there, with what is wrong."""
+    family.set_gift(24, 12, 20, 30)
+    assert family.gift_problem() is None
+
+    with pytest.raises(InputError):
+        family.set_gift("31", 2, "20", "40")
+
+    draft = family.gift_draft
+    assert draft is not None
+    assert (draft.day, draft.month, draft.min_budget, draft.max_budget) == ("31", 2, "20", "40")
+    assert saved().gift == GiftDetails(24, 12, 20, 30), "the last good one stays saved"
+    problem = family.gift_problem()
+    assert problem is not None
+    assert problem.values["kept"] == family.gift_text(), "and it says what it goes back to"
+
+
+def test_correcting_the_gift_forgets_what_was_wrong(family: GuiController) -> None:
+    """Also when it goes back to exactly what was saved."""
+    family.set_gift(24, 12, 20, 30)
+    with pytest.raises(InputError):
+        family.set_gift("24", 12, "abc", None)
+
+    family.set_gift("24", 12, "20", "30")
+
+    assert family.gift_draft is None
+    assert family.gift_problem() is None
+    assert family.unsaved_gifts() == []
+
+
+def test_a_wrong_gift_value_holds_up_the_draw(family: GuiController) -> None:
+    """A date the organiser believes is changed must not go out in the emails as it was."""
+    family.save_sender("sender@gmail.com", "app-password")
+    with pytest.raises(InputError):
+        family.set_gift("", 12, "20", None)
+
+    assert not family.ready_to_email()
+    assert _tabs(family)["gift"] == ("missing", "gui.tab_gift_wrong")
+    assert _tabs(family)["draw"] == ("todo", "gui.tab_draw_gift")
+    assert _steps(family)["gift"] == ("missing", "gui.gift_wrong")
+    with patch("smtplib.SMTP_SSL") as mock_smtp, pytest.raises(InputError) as excinfo:
+        family.send()
+    assert error_key(excinfo) == "gui.gift_wrong"
+    mock_smtp.assert_not_called()
+    assert family.history_records() == []
+
+    family.set_gift(24, 12, 20, None)
+    assert family.ready_to_email()
+
+
+def test_each_event_has_its_own_wrong_gift_value(family: GuiController) -> None:
+    """One mistake does not hold up another event, nor is it lost by opening it."""
+    christmas = family.data.event
+    with pytest.raises(InputError):
+        family.set_gift("40", 12, "20", None)
+
+    reyes = family.create_event("Reyes")
+    assert family.gift_draft is None
+    assert [name for name, _ in family.unsaved_gifts()] == [christmas.name]
+    family.switch_event(christmas.id)
+    assert family.gift_draft is not None
+
+    family.switch_event(reyes.id)
+    family.delete_event(christmas.id)
+    assert family.unsaved_gifts() == []
+
+
+def _no_disk(monkeypatch: pytest.MonkeyPatch) -> object:
+    """Every file refuses to be replaced, as when another program does not let go of it."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    return patch("os.replace", side_effect=PermissionError(13, "in use"))
+
+
+EDITS: dict[str, Callable[[GuiController], object]] = {
+    "add": lambda c: c.add_person("Eve", "eve@example.com"),
+    "paste": lambda c: c.add_people("Eve eve@example.com"),
+    "rename": lambda c: c.update_person("Alice", "Alicia", "alice@example.com"),
+    "address": lambda c: c.update_person("Alice", "Alice", "other@example.com"),
+    "remove": lambda c: c.remove_person("Alice"),
+    "leave out": lambda c: c.toggle_active("Alice"),
+    "add pair": lambda c: c.add_restriction("Charlie", "Diana"),
+    "edit pair": lambda c: c.update_restriction(("Alice", "Bob"), "Alice", "Diana"),
+    "remove pair": lambda c: c.remove_restriction("Alice", "Bob"),
+    "add group": lambda c: c.add_group("Cousins", ["Alice", "Diana"]),
+    "edit group": lambda c: c.update_group("Home", "House", ["Bob", "Diana"]),
+    "remove group": lambda c: c.remove_group("Home"),
+    "gift": lambda c: c.set_gift(6, 1, 50, None),
+    "earlier draws": lambda c: c.set_avoid_past_draws(False),
+    "ideas": lambda c: c.set_ask_wishes(True),
+    "language": lambda c: c.set_language("en"),
+    "new event": lambda c: c.create_event("Work"),
+    "copied event": lambda c: c.create_event("Work", c.data.event.id),
+    "open event": lambda c: c.switch_event("reyes"),
+    "rename event": lambda c: c.rename_event("reyes", "Epiphany"),
+    "delete event": lambda c: c.delete_event("reyes"),
+}
+
+
+def _in_full(data: ConfigData) -> tuple[str, list[bool]]:
+    """Everything the settings say: two people are equal by name alone, so `==` is not enough."""
+    return repr(data), [person.active for event in data.events for person in event.participants]
+
+
+@pytest.mark.parametrize("edit", EDITS.values(), ids=EDITS.keys())
+def test_an_edit_that_cannot_be_saved_is_undone(
+    family: GuiController, monkeypatch: pytest.MonkeyPatch, edit: Callable[[GuiController], object]
+) -> None:
+    """The window never shows as done what the next start would know nothing about."""
+    first = family.data.event.id
+    family.create_event("Reyes")
+    family.switch_event(first)
+    family.add_restriction("Alice", "Bob")
+    family.add_group("Home", ["Bob", "Charlie"])
+    before = _in_full(GuiController(app_paths()).data)
+
+    with _no_disk(monkeypatch), pytest.raises(InputError) as excinfo:
+        edit(family)
+
+    assert error_key(excinfo) == "errors.save_failed"
+    assert _in_full(family.data) == before
+    assert _in_full(GuiController(app_paths()).data) == before
+
+    family.drop_gift_draft()
+    edit(family)
+    assert _in_full(family.data) != before, "and with the disk back it works as always"
+    assert _in_full(GuiController(app_paths()).data) == _in_full(family.data)
+
+
+def test_a_gift_that_cannot_be_saved_is_kept_too(
+    family: GuiController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is right, but it is not in the file the draw reads: it holds up the send as well."""
+    family.save_sender("sender@gmail.com", "app-password")
+    with _no_disk(monkeypatch), pytest.raises(InputError):
+        family.set_gift("6", 1, "50", None)
+
+    draft = family.gift_draft
+    assert draft is not None
+    assert (draft.day, draft.month, draft.min_budget) == ("6", 1, "50")
+    assert not family.ready_to_email()
+
+
+def test_a_test_draw_outlives_an_edit_that_was_undone(
+    family: GuiController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing changed, so it still holds."""
+    draw = family.run_test_draw()
+
+    with _no_disk(monkeypatch), pytest.raises(InputError):
+        family.remove_person("Alice")
+
+    assert family.test_draw == draw
+
+
+def _in_use(*held: Path) -> object:
+    """Some files that cannot be deleted, because another program has them open."""
+    unlink = Path.unlink
+
+    def refuse(path: Path, missing_ok: bool = False) -> None:
+        if path in held:
+            raise PermissionError(13, "in use", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    return patch.object(Path, "unlink", refuse)
+
+
+def test_deleting_an_event_tells_the_files_it_leaves(
+    family: GuiController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The event goes all the same; what stays on disk says who gave to whom, so it is told."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    christmas = family.data.event.id
+    _send_for_real(family)
+    record = family.history_records()[0].path
+    draw = app_paths().draw_file(christmas)
+    assert draw.exists()
+    family.create_event("Reyes")
+
+    with _in_use(record):
+        left = family.delete_event(christmas)
+
+    assert left == [record]
+    assert not draw.exists(), "one file in use does not save the others"
+    assert [event.name for event in saved().events] == ["Reyes"]
+
+
+def test_a_new_event_never_inherits_the_files_of_a_deleted_one(
+    family: GuiController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the same name it would come up with a draw that is already sent."""
+    monkeypatch.setattr(file_handler, "REPLACE_WAIT", 0)
+    family.create_event("Reyes", family.data.event.id)
+    _send_for_real(family)
+    with _in_use(family.history_records()[0].path):
+        family.delete_event("reyes")
+
+    event = family.create_event("Reyes")
+
+    assert event.name == "Reyes"
+    assert event.id != "reyes"
+    assert family.history_records() == []
+    assert family.current_draw() is None
+
+
+def test_a_resend_that_cannot_be_noted_is_still_a_resend(
+    sent_draw: GuiController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The email went out: saying that it failed would invite to send it twice."""
+    record = sent_draw.history_records()[0]
+
+    with _no_disk(monkeypatch), patch("smtplib.SMTP_SSL") as mock_smtp:
+        result = sent_draw.resend(record, ["Bob"])
+
+    assert (result.sent, result.failed) == (1, [])
+    assert [to for to, _ in _sent_messages(mock_smtp)] == ["bob@example.com"]

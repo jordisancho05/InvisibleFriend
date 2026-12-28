@@ -71,6 +71,10 @@ class AppPaths:
         """The JSON an event's last run wrote, simulated or not."""
         return self.data_dir / "draws" / f"{event_id}.json"
 
+    def wishes_file(self, event_id: str) -> Path:
+        """The JSON with what an event's people asked for."""
+        return self.data_dir / "wishes" / f"{event_id}.json"
+
 
 def _absolute(value: str | None) -> Path | None:
     """An XDG variable counts only when it holds an absolute path, as the spec says.

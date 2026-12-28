@@ -14,7 +14,7 @@ from invisible_friend.exceptions import AssignmentError, ImpossibleDrawError
 from invisible_friend.models import Person
 from invisible_friend.services import secret_santa
 from invisible_friend.services.secret_santa import (
-    GUESSABLE_PLAYERS,
+    GUESSABLE_OPTIONS,
     Overlap,
     SecretSantaService,
     draws_to_avoid,
@@ -285,7 +285,7 @@ def _names(service: SecretSantaService, count: int, previous: list[dict[str, str
 )
 def test_more_players_look_further_back(players: int, draws: int) -> None:
     """Each draw takes two options from everybody: together, no more than half of them."""
-    assert draws_to_avoid(players) == draws
+    assert draws_to_avoid(players - 1) == draws
     if players >= 5:
         assert 2 * draws <= (players - 1) / 2
 
@@ -384,7 +384,7 @@ def test_the_search_agrees_with_trying_every_order_one_way() -> None:
 
 @pytest.mark.parametrize("players", range(3, 8))
 def test_a_small_group_can_guess_the_next_draw(players: int) -> None:
-    """GUESSABLE_PLAYERS is where avoiding the last draw leaves two possible ones or fewer."""
+    """GUESSABLE_OPTIONS is where avoiding the last draw leaves two possible ones or fewer."""
     previous = _cycle(*range(players))
     levels: dict[Overlap, int] = dict.fromkeys(Overlap, 0)
     for rest in itertools.permutations(range(1, players)):
@@ -392,4 +392,4 @@ def test_a_small_group_can_guess_the_next_draw(players: int) -> None:
 
     possible = levels[Overlap.NONE] or levels[Overlap.SWAPPED]
 
-    assert (possible <= 2) == (players <= GUESSABLE_PLAYERS)
+    assert (possible <= 2) == (players - 1 <= GUESSABLE_OPTIONS)

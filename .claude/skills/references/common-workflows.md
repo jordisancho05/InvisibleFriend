@@ -38,6 +38,8 @@
    `tests/test_secret_santa.py` for the invariants over many runs. Never assert one concrete mapping.
 - Gotcha: earlier draws are a *preference*, not a restriction: they go through `avoiding()` and
   `_stricter_rules()`, which give way step by step (`Overlap`). Restrictions never do.
+- Gotcha: groups are expanded into pairs by `EventData.forbidden_pairs()`, only where `__main__.py` builds
+  the validator. Whatever needs to know who can draw whom uses that, not `restrictions` alone.
 - Gotcha: a stricter rule can make the problem unsatisfiable; assert the `AssignmentError` path too.
 - Gotcha: anything that iterates givers in cycle order and shows or logs them leaks the draw.
 
@@ -55,13 +57,17 @@
 ## Add something to the window
 1. Logic first: a `GuiController` method (no Tk), raising `InputError("errors.key")` for user
    mistakes, saving through `_changed()`. Network work must be callable from a worker thread.
-2. Then `gui/app.py`: a button/view that calls it — through `run_in_background()` for network work,
+2. Then the step or window it belongs to (`people_view`, `gift_view`, `draw_view`, `settings_dialog`...):
+   a button that calls it — through `run_in_background()` for network work,
    with a `ConfirmDialog` before anything that emails people. One job at a time: while `busy`, no view
-   is rebuilt, so its disabled buttons stay disabled.
+   is rebuilt, so its disabled buttons stay disabled (`app.action_buttons` are the ones to disable, and
+   all come back to life afterwards: one that is dead for another reason must not be among them).
+   A row of a list: `offer(row, key, on_open=button.invoke, ...)` gives it the shortcuts.
 3. Texts in both catalogues; colours/fonts from `gui/theme.py` (a new text/background pair goes into
    `TEXT_PAIRS`).
 4. Test: `tests/test_gui_controller.py` for the behaviour (SMTP patched); a smoke check in
-   `tests/test_gui_app.py` if the widgets are non-trivial.
+   `tests/test_gui_app.py` if the widgets are non-trivial (`tests/user_input.py` clicks and presses
+   keys: Tk's own `event_generate` does nothing on the hidden test window).
 - Gotcha: a result shown to the organiser goes behind a warning (`TextDialog(warning=...)`).
 
 ## Add a CLI flag

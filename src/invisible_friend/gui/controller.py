@@ -4,10 +4,11 @@ Every change the window makes and every question it asks goes through
 `GuiController`: it keeps the settings in memory, validates each edit, saves the
 settings after every change, runs the test draw and the real delivery, and reads
 the history. It never touches Tk, so the suite tests it without a display; the
-widgets in `app.py` only turn clicks into these calls and results into text.
+views only turn clicks into these calls and results into text.
 """
 
 import calendar
+import copy
 import json
 import os
 import shutil
@@ -25,6 +26,8 @@ from invisible_friend.exceptions import (
     ConfigError,
     ImpossibleDrawError,
     InvisibleFriendError,
+    WishesDamagedError,
+    WishesUnreadableError,
 )
 from invisible_friend.history import (
     Delivery,
@@ -33,21 +36,30 @@ from invisible_friend.history import (
     previous_draws,
     prune_all,
 )
-from invisible_friend.i18n import available_languages
+from invisible_friend.i18n import Catalog, available_languages
 from invisible_friend.models import (
     ConfigData,
     EventData,
     GiftDetails,
+    Group,
     Person,
     is_valid_email,
     unique_id,
 )
 from invisible_friend.paths import AppPaths
+from invisible_friend.people_list import PeopleList, read_people
 from invisible_friend.services.email_service import EmailService
-from invisible_friend.services.secret_santa import GUESSABLE_PLAYERS, Overlap
+from invisible_friend.services.secret_santa import GUESSABLE_OPTIONS, Overlap
 from invisible_friend.templates.email_template import EmailTemplate
 from invisible_friend.utils.file_handler import FileHandler
 from invisible_friend.utils.logger import get_logger
+from invisible_friend.wishes import (
+    WishRound,
+    WishStore,
+    prune_wishes,
+    tally,
+    wishes_for_draw,
+)
 
 logger = get_logger(__name__)
 
@@ -107,10 +119,21 @@ class AddressCheck:
 
 
 @dataclass(frozen=True)
-class Step:
-    """One step of the Draw view: where it stands, and the catalogue text that says so."""
+class GiftDraft:
+    """What is written in Gift and cannot be saved, kept as it was typed until it is put right."""
 
-    id: str  # "people", "sender", "test_draw", "test_email" or "send"
+    day: str
+    month: int
+    min_budget: str
+    max_budget: str | None  # None with "no maximum"
+    problem: InputError
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step on the way to the draw: where it stands, and the catalogue text that says so."""
+
+    id: str  # "people", "gift", "wishes", "sender", "draw", "test_draw" or "test_email"
     state: str  # "done", "todo" (nothing wrong, just not done) or "missing" (needs fixing)
     key: str
     values: dict[str, object] = field(default_factory=dict)
@@ -118,7 +141,7 @@ class Step:
 
 @dataclass(frozen=True)
 class EventSummary:
-    """One event as the Events view lists it."""
+    """One event as the list of events shows it."""
 
     id: str
     name: str
@@ -136,6 +159,12 @@ class Recipient:
     name: str
     email: str
     status: str  # "sent", "failed" or "unknown"
+
+
+def ideas_problem(error: WishesUnreadableError) -> str:
+    """The catalogue key that says why the ideas cannot be read, and what to do."""
+    damaged = isinstance(error, WishesDamagedError)
+    return "wishes.error_damaged" if damaged else "wishes.error_unreadable"
 
 
 def mask_email(address: str) -> str:
@@ -160,16 +189,26 @@ class GuiController:
         # (error, backup) when the settings on disk could not be read.
         self.load_problem: tuple[str, Path] | None = None
         self.data = self._load()
+        # What the file says: an edit that cannot be saved goes back to it.
+        self._saved = copy.deepcopy(self.data)
+        # By event id. Only until the window closes: the file never holds a wrong value.
+        self._gift_drafts: dict[str, GiftDraft] = {}
         # The last test draw: shown to the organiser, never the one that is sent.
         self.test_draw: dict[str, str] | None = None
         # How much that test draw had to repeat the earlier ones.
         self.test_overlap = Overlap.NONE
         prune_all(paths.history_dir, clock)
+        prune_wishes(paths, clock)
 
     @property
     def history(self) -> DrawHistory:
         """The open event's history: each event keeps its own."""
         return DrawHistory(self.paths.event_history_dir(self.data.event.id), self._clock)
+
+    @property
+    def wish_store(self) -> WishStore:
+        """What the open event's people would like: each event keeps its own too."""
+        return WishStore(self.paths.wishes_file(self.data.event.id), self._clock)
 
     # -- persistence ---------------------------------------------------------
 
@@ -192,16 +231,34 @@ class GuiController:
             return ConfigData()
 
     def _changed(self) -> None:
-        """Save after every edit, so closing the window never loses work."""
+        """Save after every edit, so closing the window never loses work.
+
+        An edit that cannot be saved is undone: the window never shows as done something
+        that the next start, or the next draw, would know nothing about.
+        """
         try:
             save_settings(self.data, self.paths.settings_file)
         except InvisibleFriendError as e:
+            self.data = copy.deepcopy(self._saved)
             raise InputError("errors.save_failed", error=e) from e
+        self._saved = copy.deepcopy(self.data)
 
     def _draw_changed(self) -> None:
         """Save an edit to who can draw whom: a test draw made before it no longer counts."""
-        self.test_draw = None
         self._changed()
+        self.test_draw = None
+
+    def _draw_changed_with(self, ideas: WishRound | None) -> None:
+        """The same for an edit that already reached the ideas, which are put back if it fails."""
+        try:
+            self._draw_changed()
+        except InputError:
+            if ideas is not None:
+                try:
+                    self.wish_store.put_back(ideas)
+                except InvisibleFriendError as e:
+                    logger.warning("Could not put the ideas back as they were: %s", e)
+            raise
 
     # -- participants --------------------------------------------------------
 
@@ -212,10 +269,21 @@ class GuiController:
         self._draw_changed()
         return person
 
+    def add_people(self, text: str) -> PeopleList:
+        """Add everyone a pasted text gets right, saving once; the rest comes back with why."""
+        participants = self.data.participants
+        pasted = read_people(text, [person.name for person in participants])
+        if not pasted.people and not pasted.wrong:
+            raise InputError("paste.empty")
+        if pasted.people:
+            participants.extend(pasted.people)
+            self._draw_changed()
+        return pasted
+
     def update_person(
         self, old_name: str, name: str, email: str, active: bool | None = None
     ) -> Person:
-        """Edit a participant; a rename is carried into their restrictions.
+        """Edit a participant; a rename is carried into their restrictions and groups.
 
         `active=None` keeps whether they take part.
         """
@@ -224,24 +292,39 @@ class GuiController:
         person = self._make_person(
             name, email, replacing=old_name, active=old.active if active is None else active
         )
+        ideas = None
+        if person.name != old_name:
+            # First of all: if the ideas cannot follow the new name, nothing changes.
+            ideas = self.wish_store.rename(old_name, person.name)
         self.data.participants[index] = person
         if person.name != old_name:
             self.data.restrictions = [
                 [person.name if member == old_name else member for member in pair]
                 for pair in self.data.restrictions
             ]
+            for group in self.data.event.groups:
+                group.members = [person.name if m == old_name else m for m in group.members]
         if (person.name, person.active) == (old.name, old.active):
             self._changed()  # just the address: the test draw still holds
         else:
-            self._draw_changed()
+            self._draw_changed_with(ideas)
         self._forget_unlisted_addresses()
         return person
 
     def remove_person(self, name: str) -> None:
-        """Remove a participant together with the restrictions that name them."""
-        del self.data.participants[self._index_of(name)]
+        """Remove a participant together with the restrictions that name them.
+
+        They leave their groups too; a group left with one person goes with them.
+        """
+        index = self._index_of(name)
+        ideas = self.wish_store.remove(name)  # first: if it cannot be done, nothing changes
+        del self.data.participants[index]
         self.data.restrictions = [pair for pair in self.data.restrictions if name not in pair]
-        self._draw_changed()
+        event = self.data.event
+        for group in event.groups:
+            group.members = [member for member in group.members if member != name]
+        event.groups = [group for group in event.groups if len(group.members) >= 2]
+        self._draw_changed_with(ideas)
         self._forget_unlisted_addresses()
 
     def set_active(self, name: str, active: bool) -> None:
@@ -290,15 +373,16 @@ class GuiController:
 
     def add_restriction(self, first: str, second: str) -> None:
         """Forbid two participants from drawing each other (both ways)."""
-        names = {p.name for p in self.data.participants}
-        for name in (first, second):
-            if name not in names:
-                raise InputError("errors.unknown_person", name=name)
-        if first == second:
-            raise InputError("errors.restriction_same")
-        if any(set(pair) == {first, second} for pair in self.data.restrictions):
-            raise InputError("errors.restriction_exists")
+        self._check_pair(first, second, self.data.restrictions)
         self.data.restrictions.append([first, second])
+        self._draw_changed()
+
+    def update_restriction(self, old: tuple[str, str], first: str, second: str) -> None:
+        """Change who is in a restriction, which keeps its place in the list."""
+        index = [set(pair) for pair in self.data.restrictions].index(set(old))
+        others = [pair for pair in self.data.restrictions if set(pair) != set(old)]
+        self._check_pair(first, second, others)
+        self.data.restrictions = [*others[:index], [first, second], *others[index:]]
         self._draw_changed()
 
     def remove_restriction(self, first: str, second: str) -> None:
@@ -308,10 +392,83 @@ class GuiController:
         ]
         self._draw_changed()
 
+    def _check_pair(self, first: str, second: str, others: list[list[str]]) -> None:
+        names = {p.name for p in self.data.participants}
+        for name in (first, second):
+            if name not in names:
+                raise InputError("errors.unknown_person", name=name)
+        if first == second:
+            raise InputError("errors.restriction_same")
+        if any(set(pair) == {first, second} for pair in others):
+            raise InputError("errors.restriction_exists")
+
+    # -- groups --------------------------------------------------------------
+
+    def add_group(self, name: str, members: list[str]) -> Group:
+        """Forbid everybody in a group (a family...) from drawing each other."""
+        group = self._make_group(name, members, replacing=None)
+        self.data.event.groups.append(group)
+        self._draw_changed()
+        return group
+
+    def update_group(self, old_name: str, name: str, members: list[str]) -> Group:
+        """Change the name of a group, who is in it, or both."""
+        index = self._group_index(old_name)
+        group = self._make_group(name, members, replacing=old_name)
+        self.data.event.groups[index] = group
+        self._draw_changed()
+        return group
+
+    def remove_group(self, name: str) -> None:
+        """Remove a group; its members stay in the event."""
+        del self.data.event.groups[self._group_index(name)]
+        self._draw_changed()
+
+    def group_problem(self) -> InputError | None:
+        """Why a group leaves no possible draw, to say so before anybody tries one."""
+        event = self.data.event
+        group = event.oversized_group()
+        if group is None:
+            return None
+        return InputError(
+            "groups.too_big",
+            name=group.name,
+            members=len(event.playing_members(group)),
+            players=len(event.players),
+            most=len(event.players) // 2,
+        )
+
+    def _group_index(self, name: str) -> int:
+        for index, group in enumerate(self.data.event.groups):
+            if group.name == name:
+                return index
+        raise InputError("groups.unknown", name=name)
+
+    def _make_group(self, name: str, members: list[str], replacing: str | None) -> Group:
+        name = " ".join(name.split())
+        if not name:
+            raise InputError("groups.name_required")
+        taken = {g.name.casefold() for g in self.data.event.groups if g.name != replacing}
+        if name.casefold() in taken:
+            raise InputError("groups.name_taken", name=name)
+        for member in members:
+            self._index_of(member)  # whoever is not a participant is refused by name
+        listed = [person.name for person in self.data.participants if person.name in members]
+        if len(listed) < 2:
+            raise InputError("groups.members_required")
+        return Group(name, listed)
+
+    # -- earlier draws -------------------------------------------------------
+
     def set_avoid_past_draws(self, avoid: bool) -> None:
         """Turn on or off, for this event, that a draw avoids the earlier ones' pairs."""
         self.data.event.avoid_past_draws = avoid
         self._draw_changed()
+
+    def set_ask_wishes(self, ask: bool) -> None:
+        """Turn on or off, for this event, the optional step that asks for ideas by email."""
+        self.data.event.ask_wishes = ask
+        self._changed()  # it changes the emails, not who can draw whom
 
     def past_draws_note(self) -> tuple[str, dict[str, object]]:
         """What that rule does to the next draw, as a catalogue key and its values."""
@@ -321,15 +478,80 @@ class GuiController:
         count = len(previous_draws(self.data, self.paths, self._clock))
         if not count:
             return "gui.past_draws_none", {}
-        few = len(event.players) <= GUESSABLE_PLAYERS
-        return "gui.past_draws_few" if few else "gui.past_draws_count", {"count": count}
+        if len(event.players) - 1 <= GUESSABLE_OPTIONS:
+            return "gui.past_draws_few", {"count": count}
+        # Plenty of people, but the groups and restrictions leave somebody almost nobody.
+        if event.fewest_options() <= GUESSABLE_OPTIONS:
+            return "groups.past_draws_few", {"count": count}
+        return "gui.past_draws_count", {"count": count}
 
     # -- gift, language ------------------------------------------------------
 
     def set_gift(
         self, day: str | int, month: int, min_budget: str | int, max_budget: str | int | None
     ) -> GiftDetails:
-        """Set the exchange date and the budget; an empty maximum means no maximum."""
+        """Set the exchange date and the budget; an empty maximum means no maximum.
+
+        Values that cannot be saved are kept as this event's `gift_draft`, with the reason.
+        """
+        event_id = self.data.event.id
+        try:
+            self.data.gift = self._read_gift(day, month, min_budget, max_budget)
+            self._changed()
+        except InputError as e:
+            typed_max = None if max_budget is None else str(max_budget)
+            self._gift_drafts[event_id] = GiftDraft(
+                str(day), month, str(min_budget), typed_max, problem=e
+            )
+            raise
+        self.drop_gift_draft()
+        return self.data.gift
+
+    @property
+    def gift_draft(self) -> GiftDraft | None:
+        """What the open event has written in Gift that could not be saved, if anything."""
+        return self._gift_drafts.get(self.data.event.id)
+
+    def drop_gift_draft(self) -> None:
+        """What is written is right again."""
+        self._gift_drafts.pop(self.data.event.id, None)
+
+    def gift_problem(self, event: EventData | None = None) -> InputError | None:
+        """Why an event's gift details cannot be used, and what they go back to; None when fine."""
+        event = event or self.data.event
+        draft = self._gift_drafts.get(event.id)
+        if draft is None:
+            return None
+        why = Catalog(self.data.language).text(draft.problem.key, **draft.problem.values)
+        return InputError("gui.gift_wrong", problem=why, kept=self.gift_text(event.gift))
+
+    def unsaved_gifts(self) -> list[tuple[str, InputError]]:
+        """The events with something wrong written in Gift, by name: closing would lose it."""
+        found = ((event.name, self.gift_problem(event)) for event in self.data.events)
+        return [(name, problem) for name, problem in found if problem is not None]
+
+    def gift_text(self, gift: GiftDetails | None = None) -> str:
+        """A date and a budget in a few words; the open event's by default."""
+        key, values = self._gift_key(gift or self.data.gift)
+        return Catalog(self.data.language).text(key, **values)
+
+    def _gift_key(self, gift: GiftDetails) -> tuple[str, dict[str, object]]:
+        """The catalogue key and the values of `gift_text()`."""
+        kind = "range"
+        if gift.max_budget is None:
+            kind = "min"
+        elif gift.max_budget == gift.min_budget:
+            kind = "fixed"
+        return f"gui.gift_{kind}", {
+            "date": EmailTemplate.exchange_date(gift, self.data.language),
+            "min": gift.min_budget,
+            "max": gift.max_budget,
+        }
+
+    def _read_gift(
+        self, day: str | int, month: int, min_budget: str | int, max_budget: str | int | None
+    ) -> GiftDetails:
+        """The gift details that some typed values say."""
         exchange_day = self._whole_number(day)
         minimum = self._whole_number(min_budget)
         maximum = (
@@ -345,9 +567,7 @@ class GuiController:
             raise InputError("errors.budget_min")
         if maximum is not None and maximum < minimum:
             raise InputError("errors.budget_range")
-        self.data.gift = GiftDetails(exchange_day, month, minimum, maximum)
-        self._changed()
-        return self.data.gift
+        return GiftDetails(exchange_day, month, minimum, maximum)
 
     @staticmethod
     def _whole_number(value: str | int) -> int:
@@ -376,12 +596,11 @@ class GuiController:
         ]
 
     def switch_event(self, event_id: str) -> None:
-        """Open another event: every section then works on it."""
+        """Open another event: every step then works on it."""
         if event_id not in {event.id for event in self.data.events}:
             raise InputError("errors.unknown_event")
         self.data.active_event = event_id
-        self.test_draw = None
-        self._changed()
+        self._draw_changed()
 
     def create_event(self, name: str, copy_from: str | None = None) -> EventData:
         """
@@ -389,14 +608,14 @@ class GuiController:
 
         Args:
             name: Its name, unique among the events (case-insensitive)
-            copy_from: Id of an event whose people, restrictions and gift details
-                are copied, so a new edition needs no retyping; empty when None. The
-                new event carries on from it: its draws avoid that one's pairs too
+            copy_from: Id of an event whose people, restrictions, groups and gift
+                details are copied, so a new edition needs no retyping; empty when None.
+                The new event carries on from it: its draws avoid that one's pairs too
         """
         name = self._event_name(name, ignore=None)
         source = None if copy_from is None else self._event(copy_from)
         event = EventData(
-            unique_id(name, (e.id for e in self.data.events)),
+            unique_id(name, {e.id for e in self.data.events} | self._ids_with_files()),
             name,
             participants=(
                 [Person(p.name, p.email, p.active) for p in source.participants] if source else []
@@ -405,12 +624,30 @@ class GuiController:
             gift=source.gift if source else GiftDetails(),
             continues=source.id if source else None,
             avoid_past_draws=source.avoid_past_draws if source else True,
+            # Only the switch: what people asked for was for the other exchange.
+            ask_wishes=source.ask_wishes if source else False,
+            groups=[Group(g.name, list(g.members)) for g in source.groups] if source else [],
         )
         self.data.events.append(event)
         self.data.active_event = event.id
-        self.test_draw = None
-        self._changed()
+        self._draw_changed()
         return event
+
+    def _ids_with_files(self) -> set[str]:
+        """The events that have something on disk, listed or not.
+
+        A new event never takes one of them: it would come up with the draws or the
+        ideas that a deleted one left behind.
+        """
+        found = set()
+        for folder in (
+            self.paths.history_dir,
+            self.paths.draw_file("any").parent,
+            self.paths.wishes_file("any").parent,
+        ):
+            if folder.is_dir():
+                found |= {path.name.split(".")[0] for path in folder.iterdir()}
+        return found
 
     def rename_event(self, event_id: str, name: str) -> None:
         """Rename an event; its id, and so its history, stay the same."""
@@ -418,8 +655,14 @@ class GuiController:
         event.name = self._event_name(name, ignore=event_id)
         self._changed()
 
-    def delete_event(self, event_id: str) -> None:
-        """Delete an event with its people, restrictions, last draw and history."""
+    def delete_event(self, event_id: str) -> list[Path]:
+        """
+        Delete an event with its people, restrictions, last draw, ideas and history.
+
+        Returns:
+            The files that could not be deleted because another program is using them:
+            the event is gone all the same
+        """
         event = self._event(event_id)
         if len(self.data.events) == 1:
             raise InputError("errors.last_event")
@@ -429,11 +672,17 @@ class GuiController:
                 other.continues = event.continues
         if self.data.active_event == event_id:
             self.data.active_event = self.data.events[0].id
-            self.test_draw = None
-        self._changed()
-        DrawHistory(self.paths.event_history_dir(event_id), self._clock).clear()
-        self.paths.draw_file(event_id).unlink(missing_ok=True)
+            self._draw_changed()
+        else:
+            self._changed()
+        self._gift_drafts.pop(event_id, None)
+        left = [
+            *DrawHistory(self.paths.event_history_dir(event_id), self._clock).clear(),
+            *FileHandler.delete([self.paths.draw_file(event_id)]),
+            *WishStore(self.paths.wishes_file(event_id), self._clock).delete(),
+        ]
         self._forget_unlisted_addresses()
+        return left
 
     def _event(self, event_id: str) -> EventData:
         for event in self.data.events:
@@ -456,6 +705,10 @@ class GuiController:
             raise InputError("errors.unexpected", error=code)
         self.data.language = code
         self._changed()
+
+    def language_name(self) -> str:
+        """The language of the window and of the emails, called as in that language."""
+        return available_languages()[self.data.language]
 
     # -- sender --------------------------------------------------------------
 
@@ -507,6 +760,9 @@ class GuiController:
     def _check_drawable(self) -> None:
         if len(self.data.event.players) < 2:
             raise InputError("errors.not_enough_people")
+        problem = self.group_problem()
+        if problem is not None:
+            raise problem
 
     @staticmethod
     def _draw(app: InvisibleFriendApp) -> dict[Person, Person]:
@@ -514,7 +770,10 @@ class GuiController:
         try:
             return app.generate_assignments()
         except ImpossibleDrawError as e:
-            raise InputError("errors.draw_impossible") from e
+            grouped = bool(app.config.event.groups)
+            raise InputError(
+                "groups.draw_impossible" if grouped else "errors.draw_impossible"
+            ) from e
         except AssignmentError as e:
             raise InputError("errors.draw_not_found") from e
 
@@ -534,7 +793,9 @@ class GuiController:
             raise InputError("errors.no_test_draw")
         giver, receiver = next(iter(self.test_draw.items()))
         language = self.data.language
-        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language)
+        wishes = wishes_for_draw(self.data, self.paths, self._clock)
+        wish = None if wishes is None else wishes.get(receiver)
+        body = EmailTemplate.render_body(giver, receiver, self.data.gift, language, wish)
         return EmailTemplate.subject(language), body
 
     def send(self, progress: Callable[[int, int], None] | None = None) -> SendResult:
@@ -548,12 +809,16 @@ class GuiController:
             progress: Called with (done, total) after each recipient
 
         Raises:
-            InputError: If the sender is missing or no draw is possible
+            InputError: If the sender is missing, Gift has a wrong value or no draw is possible
             EmailError: If the SMTP session cannot be opened at all (nothing was sent)
+            WishesUnreadableError: If the ideas for the emails cannot be read (the same)
         """
         if not self.has_credentials():
             raise InputError("errors.no_sender")
         self._check_drawable()
+        problem = self.gift_problem()
+        if problem is not None:
+            raise problem
         self._changed()
         app = self._app()
         assignments = self._draw(app)
@@ -575,42 +840,116 @@ class GuiController:
         return (self.data.gift.next_exchange(today) - today).days
 
     def ready_to_email(self) -> bool:
-        """Whether a real delivery has the people and the sender it needs."""
-        return len(self.data.event.players) >= 2 and self.has_credentials()
+        """Whether a real delivery has the people, the gift details and the sender it needs."""
+        return (
+            len(self.data.event.players) >= 2
+            and self.group_problem() is None
+            and self.gift_draft is None
+            and self.has_credentials()
+        )
 
-    def draw_steps(self) -> list[Step]:
-        """What to do before sending, in order, and how each step stands."""
+    def tab_states(self) -> dict[str, Step]:
+        """How each of the window's three steps stands, in a few words: "people", "gift", "draw"."""
         event = self.data.event
+        people = self._people_step()
+        if people.state == "done":
+            values: dict[str, object] = {
+                "active": len(event.players),
+                "count": len(event.participants),
+            }
+            people = Step("people", "done", "gui.people_count", values)
+        elif self.group_problem() is not None:
+            people = Step("people", "missing", "gui.tab_people_group")
+        else:
+            people = Step("people", "missing", "gui.tab_people_few")
+        gift = self._gift_step()
+        if gift.state != "done":
+            gift = Step("gift", "missing", "gui.tab_gift_wrong")
+        return {"people": people, "gift": gift, "draw": self._draw_state(people)}
+
+    def _gift_step(self) -> Step:
+        """The date and the budget: there always are some, unless something wrong was written."""
+        problem = self.gift_problem()
+        if problem is not None:
+            return Step("gift", "missing", problem.key, problem.values)
+        key, values = self._gift_key(self.data.gift)
+        return Step("gift", "done", key, values)
+
+    def _draw_state(self, people: Step) -> Step:
+        """The draw itself: sent, ready or what it is waiting for."""
+        sent = self.current_draw()
+        if sent is not None:
+            if sent.undelivered():
+                return Step("draw", "missing", "gui.tab_draw_failed")
+            when = Catalog(self.data.language).date(sent.created.day, sent.created.month)
+            return Step("draw", "done", "gui.tab_draw_sent", {"date": when})
+        if people.state != "done":
+            return Step("draw", "todo", "gui.tab_draw_people")
+        if self.gift_draft is not None:
+            return Step("draw", "todo", "gui.tab_draw_gift")
+        if not self.has_credentials():
+            return Step("draw", "missing", "gui.tab_draw_account")
+        return Step("draw", "todo", "gui.tab_draw_ready")
+
+    def checklist(self) -> list[Step]:
+        """What a real draw goes out with, to look over before sending it."""
+        if self.data.event.ask_wishes:
+            wishes = self._wishes_step()
+        else:
+            wishes = Step("wishes", "todo", "wishes.step_off")
+        return [self._people_step(), self._gift_step(), wishes, self._sender_step()]
+
+    def kept_apart(self) -> dict[str, list[str]]:
+        """For each participant, the groups they are in and whoever they are paired with."""
+        event = self.data.event
+        found: dict[str, list[str]] = {person.name: [] for person in event.participants}
+        for group in event.groups:
+            for name in group.members:
+                found[name].append(group.name)
+        for first, second in event.restrictions:
+            found[first].append(second)
+            found[second].append(first)
+        return found
+
+    def _sender_step(self) -> Step:
+        if not self.has_credentials():
+            return Step("sender", "missing", "gui.sender_missing")
+        address = mask_email(self.sender() or "")
+        values: dict[str, object] = {"sender": address, "language": self.language_name()}
+        return Step("sender", "done", "gui.step_sender_done", values)
+
+    def trials(self) -> list[Step]:
+        """The optional tests before a draw, which send none: of the draw and of the email."""
+        if self.test_draw:
+            draw = Step("test_draw", "done", _TEST_DRAW_TEXTS[self.test_overlap])
+        else:
+            draw = Step("test_draw", "todo", "gui.step_test_draw_todo")
+        return [draw, self._test_email_step()]
+
+    def _people_step(self) -> Step:
+        event = self.data.event
+        if len(event.players) < 2:
+            return Step("people", "missing", "errors.not_enough_people")
+        problem = self.group_problem()
+        if problem is not None:
+            return Step("people", "missing", problem.key, problem.values)
         # Sharing an address is allowed (a family with one mailbox), so it is
         # pointed out without holding anything up.
         shared = event.shared_addresses()
-        steps = [
-            Step(
-                "people",
-                "done",
-                "gui.step_people_shared" if shared else "gui.step_people_done",
-                {
-                    "active": len(event.players),
-                    "count": len(event.participants),
-                    "restrictions": len(event.restrictions),
-                    "names": "; ".join(", ".join(group) for group in shared),
-                },
-            )
-            if len(event.players) >= 2
-            else Step("people", "missing", "errors.not_enough_people"),
-            Step(
-                "sender",
-                "done",
-                "gui.step_sender_done",
-                {"sender": mask_email(self.sender() or "")},
-            )
-            if self.has_credentials()
-            else Step("sender", "missing", "gui.sender_missing"),
-            Step("test_draw", "done", _TEST_DRAW_TEXTS[self.test_overlap])
-            if self.test_draw
-            else Step("test_draw", "todo", "gui.step_test_draw_todo"),
-        ]
-        return [*steps, self._test_email_step(), self._send_step()]
+        # The texts that also count the groups, only for an event that has any.
+        section = "groups" if event.groups else "gui"
+        return Step(
+            "people",
+            "done",
+            f"{section}.step_people_shared" if shared else f"{section}.step_people_done",
+            {
+                "active": len(event.players),
+                "count": len(event.participants),
+                "restrictions": len(event.restrictions),
+                "groups": len(event.groups),
+                "names": "; ".join(", ".join(names) for names in shared),
+            },
+        )
 
     def _test_email_step(self) -> Step:
         checks = self.address_checks()
@@ -630,23 +969,29 @@ class GuiController:
             )
         return Step("test_email", "done", "gui.step_test_email_done", values)
 
-    def _send_step(self) -> Step:
-        sent = self.current_draw()
-        if sent is not None:
-            pending = len(sent.undelivered())
-            when: dict[str, object] = {
-                "day": sent.created.day,
-                "month": sent.created.month,
-                "count": len(sent.assignments),
-            }
-            if pending:
-                return Step(
-                    "send", "missing", "gui.step_send_partial", {**when, "pending": pending}
-                )
-            return Step("send", "done", "gui.step_send_done", when)
-        if not self.ready_to_email():
-            return Step("send", "todo", "gui.step_send_blocked")
-        return Step("send", "todo", "gui.step_send_todo", {"count": len(self.data.event.players)})
+    def _wishes_step(self) -> Step:
+        """How asking for ideas goes: optional, so answers that never come hold nothing up."""
+        if self.current_draw() is not None:
+            return Step("wishes", "done", "wishes.step_locked")
+        try:
+            found = self.wish_store.current(self.data.gift)
+        except WishesUnreadableError as e:
+            return Step("wishes", "missing", ideas_problem(e))
+        if found is None:
+            return Step("wishes", "todo", "wishes.step_todo")
+        players = self.data.event.players
+        failed = 0
+        for person in players:
+            answers = found.people.get(person.name)
+            sent = answers.last_email(person.email) if answers else None
+            failed += sent is not None and not sent.delivered
+        if failed:
+            values: dict[str, object] = {"failed": failed, "count": len(players)}
+            return Step("wishes", "missing", "wishes.step_failed", values)
+        counts = tally(found.wish(person.name) for person in players)
+        if counts["none"]:
+            return Step("wishes", "todo", "wishes.summary", {**counts})
+        return Step("wishes", "done", "wishes.step_done", {**counts})
 
     # -- test emails, resends ------------------------------------------------
 
@@ -773,7 +1118,7 @@ class GuiController:
         """
         Send a draw's emails again: the SAME assignment, never a new draw.
 
-        The emails carry the gift details and language the draw was sent with;
+        The emails carry the gift details, ideas and language the draw was sent with;
         the address is each person's current one (see `recipients`).
 
         Args:
@@ -801,11 +1146,16 @@ class GuiController:
             emails,
             progress=progress,
             on_delivery=outcomes.__setitem__,
+            wishes=fresh.wishes,
         )
         when = self._clock().replace(microsecond=0)
-        self.history.update_deliveries(
-            fresh, {name: Delivery(emails[name], ok, when) for name, ok in outcomes.items()}
-        )
+        try:
+            self.history.update_deliveries(
+                fresh, {name: Delivery(emails[name], ok, when) for name, ok in outcomes.items()}
+            )
+        except InvisibleFriendError as e:
+            # The emails did go out: failing here would invite to send them again.
+            logger.warning("Could not note in the history how the resend went: %s", e)
         failed = sorted((name for name, ok in outcomes.items() if not ok), key=str.casefold)
         return BatchResult(sent, failed, missing)
 

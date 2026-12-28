@@ -21,6 +21,7 @@ from invisible_friend.models import (
     ConfigData,
     EventData,
     GiftDetails,
+    Group,
     Person,
     is_valid_email,
     slugify,
@@ -32,8 +33,17 @@ from invisible_friend.utils.file_handler import FileHandler
 # The keys of the `gift` section are exactly the fields of GiftDetails.
 _GIFT_KEYS = tuple(f.name for f in fields(GiftDetails))
 # What one event holds; the same keys at the top level make the single-event layout.
-_SINGLE_EVENT_KEYS = ("participants", "restrictions", "gift", "avoid_past_draws")
+_SINGLE_EVENT_KEYS = (
+    "participants",
+    "restrictions",
+    "groups",
+    "gift",
+    "avoid_past_draws",
+    "ask_wishes",
+)
 _EVENT_KEYS = ("id", "name", "continues", *_SINGLE_EVENT_KEYS)
+# The keys of each entry of `groups` are exactly the fields of Group.
+_GROUP_KEYS = tuple(f.name for f in fields(Group))
 
 
 class Config:
@@ -185,7 +195,7 @@ class Config:
     def _build_event(
         self, event_id: str, name: str, section: dict[str, Any], prefix: str
     ) -> EventData:
-        """One event's gift, people, restrictions and past draws rule; errors say which event."""
+        """One event's gift, people, restrictions, groups and switches; errors say which event."""
         try:
             gift = self._build_gift(section.get("gift"))
             participants_data = section.get("participants", [])
@@ -197,15 +207,26 @@ class Config:
             ]
             self._reject_duplicate_names(participants)
             restrictions = self._parse_restrictions(section.get("restrictions", []), participants)
+            groups = self._parse_groups(section.get("groups", []), participants)
             avoid_past_draws = section.get("avoid_past_draws", True)
             if not isinstance(avoid_past_draws, bool):
                 raise ConfigError("'avoid_past_draws' must be true or false")
+            ask_wishes = section.get("ask_wishes", False)
+            if not isinstance(ask_wishes, bool):
+                raise ConfigError("'ask_wishes' must be true or false")
         except ConfigError as e:
             if prefix:
                 raise ConfigError(f"{prefix}{e}") from e
             raise
         return EventData(
-            event_id, name, participants, restrictions, gift, avoid_past_draws=avoid_past_draws
+            event_id,
+            name,
+            participants,
+            restrictions,
+            gift,
+            avoid_past_draws=avoid_past_draws,
+            ask_wishes=ask_wishes,
+            groups=groups,
         )
 
     @staticmethod
@@ -335,6 +356,44 @@ class Config:
 
         return restrictions
 
+    @staticmethod
+    def _parse_groups(raw: Any, participants: list[Person]) -> list[Group]:
+        """Validate the groups: a unique name and two or more different participants each."""
+        if not isinstance(raw, list):
+            raise ConfigError("'groups' must be a list of groups")
+
+        known = {person.name for person in participants}
+        groups: list[Group] = []
+        names: set[str] = set()
+
+        for position, entry in enumerate(raw, start=1):
+            if not isinstance(entry, dict):
+                raise ConfigError(
+                    f"Group #{position} must be a section with the keys {', '.join(_GROUP_KEYS)}"
+                )
+            unknown = sorted(str(key) for key in entry if key not in _GROUP_KEYS)
+            if unknown:
+                raise ConfigError(f"Unknown key(s) in group #{position}: {', '.join(unknown)}")
+            name = " ".join(str(entry.get("name") or "").split())
+            if not name:
+                raise ConfigError(f"Group #{position} has no 'name'")
+            if name.casefold() in names:
+                raise ConfigError(f"Duplicate group name: {name!r}")
+            names.add(name.casefold())
+            members = entry.get("members")
+            if not isinstance(members, list) or len(members) < 2:
+                raise ConfigError(f"Group {name!r}: 'members' must list two or more participants")
+            seen: set[str] = set()
+            for member in members:
+                if not isinstance(member, str) or member not in known:
+                    raise ConfigError(f"Group {name!r} names {member!r}, who is not a participant")
+                if member in seen:
+                    raise ConfigError(f"Group {name!r} names {member!r} twice")
+                seen.add(member)
+            groups.append(Group(name, list(members)))
+
+        return groups
+
     @property
     def event(self) -> EventData:
         """Return the open event."""
@@ -417,22 +476,28 @@ _ENV_HEADER = "# Gmail account the Invisible Friend emails are sent from. Keep t
 
 
 class _SettingsDumper(yaml.SafeDumper):
-    """Block style everywhere except the restriction pairs, which read best inline."""
+    """Block style everywhere except the lists of names, which read best inline."""
 
 
-class _Pair(list[str]):
-    """A restriction, dumped as ``[Alice, Bob]``."""
+class _Names(list[str]):
+    """A restriction or the members of a group, dumped as ``[Alice, Bob]``."""
 
 
-def _represent_pair(dumper: yaml.SafeDumper, pair: _Pair) -> yaml.Node:
-    return dumper.represent_sequence("tag:yaml.org,2002:seq", pair, flow_style=True)
+def _represent_names(dumper: yaml.SafeDumper, names: _Names) -> yaml.Node:
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", names, flow_style=True)
 
 
-_SettingsDumper.add_representer(_Pair, _represent_pair)
+_SettingsDumper.add_representer(_Names, _represent_names)
 
 
 def _event_document(event: EventData) -> dict[str, Any]:
-    """One event as YAML; `active`, `continues` and `avoid_past_draws` only when not the default."""
+    """
+    One event as YAML.
+
+    `active`, `continues`, `avoid_past_draws`, `ask_wishes` and `groups` are written only
+    when they are not the default: a version of the app that does not know one of them
+    still opens the settings of whoever does not use it.
+    """
     return {
         "id": event.id,
         "name": event.name,
@@ -447,8 +512,14 @@ def _event_document(event: EventData) -> dict[str, Any]:
             {"name": p.name, "email": p.email, **({} if p.active else {"active": False})}
             for p in event.participants
         ],
-        "restrictions": [_Pair(pair) for pair in event.restrictions],
+        "restrictions": [_Names(pair) for pair in event.restrictions],
+        **(
+            {"groups": [{"name": g.name, "members": _Names(g.members)} for g in event.groups]}
+            if event.groups
+            else {}
+        ),
         **({} if event.avoid_past_draws else {"avoid_past_draws": False}),
+        **({"ask_wishes": True} if event.ask_wishes else {}),
     }
 
 

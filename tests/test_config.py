@@ -522,6 +522,8 @@ def test_an_unknown_event_lists_the_ones_there_are(yaml_path: Path) -> None:
         ("participants: []\nevents:\n  - {name: A}\n", "not both"),
         ("avoid_past_draws: true\nevents:\n  - {name: A}\n", "not both"),
         ("events:\n  - {name: A, avoid_past_draws: sometimes}\n", "true or false"),
+        ("events:\n  - {name: A, ask_wishes: sometimes}\n", "true or false"),
+        ("ask_wishes: true\nevents:\n  - {name: A}\n", "not both"),
         ("events:\n  - {name: A, continues: b}\n", "id of another event"),
         ("events:\n  - {name: A, continues: a}\n", "back to itself"),
         ("events:\n  - {name: A, continues: b}\n  - {name: B, continues: a}\n", "back to itself"),
@@ -537,6 +539,8 @@ def test_an_unknown_event_lists_the_ones_there_are(yaml_path: Path) -> None:
         "both layouts",
         "past draws rule outside its event",
         "past draws rule not a boolean",
+        "ideas switch not a boolean",
+        "ideas switch outside its event",
         "continues an unknown event",
         "continues itself",
         "two events continuing each other",
@@ -648,6 +652,20 @@ def test_earlier_draws_are_avoided_unless_told_otherwise(yaml_path: Path) -> Non
 
     yaml_path.write_text("avoid_past_draws: false\nparticipants: []\n", encoding="utf-8")
     assert not Config(yaml_path).event.avoid_past_draws
+
+
+def test_asking_for_ideas_is_optional_event_by_event(tmp_path: Path) -> None:
+    """Off unless turned on, and only then written: earlier versions reject unknown keys."""
+    path = tmp_path / "settings.yaml"
+    events = [EventData("navidad", "Navidad"), EventData("reyes", "Reyes", ask_wishes=True)]
+    assert not events[0].ask_wishes
+
+    save_settings(ConfigData(events, "navidad"), path)
+
+    assert path.read_text(encoding="utf-8").count("ask_wishes") == 1
+    assert [e.ask_wishes for e in Config(path, tmp_path / "no.env").events] == [False, True]
+    path.write_text("ask_wishes: true\nparticipants: []\n", encoding="utf-8")
+    assert Config(path, tmp_path / "no.env").event.ask_wishes
 
 
 def test_the_default_rule_is_not_written(tmp_path: Path) -> None:
