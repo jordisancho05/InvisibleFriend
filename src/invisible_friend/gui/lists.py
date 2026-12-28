@@ -14,7 +14,7 @@ from tkinter import ttk
 from typing import TypeVar
 
 from invisible_friend.gui.theme import PALETTE, SPACING, Fonts, tick_image, ui_scale
-from invisible_friend.gui.widgets import FlatButton, empty_hint, label
+from invisible_friend.gui.widgets import FlatButton, clip_text, empty_hint, label
 
 W = TypeVar("W", bound=tk.Misc)
 
@@ -202,6 +202,7 @@ class Tags(tk.Frame):
     ) -> None:
         super().__init__(parent, bg=PALETTE[surface], width=1, height=1)
         self.texts = list(texts)
+        self._font = fonts["small"]
         self._tags = []
         for text in self.texts:
             tag = label(self, text, fonts, "small", "text", "surface_alt")
@@ -214,8 +215,11 @@ class Tags(tk.Frame):
 
     def _arrange(self, width: int) -> None:
         x = y = line = 0
-        for tag in self._tags:
+        for tag, text in zip(self._tags, self.texts, strict=True):
+            tag.configure(text=text)
             wide, high = min(tag.winfo_reqwidth(), width), tag.winfo_reqheight()
+            edges = tag.winfo_reqwidth() - self._font.measure(text)
+            tag.configure(text=clip_text(text, self._font, wide - edges))
             if x and x + wide > width:
                 x, y = 0, y + line + self.GAP
             tag.place(x=x, y=y, width=wide)

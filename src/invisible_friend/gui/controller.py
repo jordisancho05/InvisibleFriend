@@ -373,15 +373,16 @@ class GuiController:
 
     def add_restriction(self, first: str, second: str) -> None:
         """Forbid two participants from drawing each other (both ways)."""
-        names = {p.name for p in self.data.participants}
-        for name in (first, second):
-            if name not in names:
-                raise InputError("errors.unknown_person", name=name)
-        if first == second:
-            raise InputError("errors.restriction_same")
-        if any(set(pair) == {first, second} for pair in self.data.restrictions):
-            raise InputError("errors.restriction_exists")
+        self._check_pair(first, second, self.data.restrictions)
         self.data.restrictions.append([first, second])
+        self._draw_changed()
+
+    def update_restriction(self, old: tuple[str, str], first: str, second: str) -> None:
+        """Change who is in a restriction, which keeps its place in the list."""
+        index = [set(pair) for pair in self.data.restrictions].index(set(old))
+        others = [pair for pair in self.data.restrictions if set(pair) != set(old)]
+        self._check_pair(first, second, others)
+        self.data.restrictions = [*others[:index], [first, second], *others[index:]]
         self._draw_changed()
 
     def remove_restriction(self, first: str, second: str) -> None:
@@ -390,6 +391,16 @@ class GuiController:
             pair for pair in self.data.restrictions if set(pair) != {first, second}
         ]
         self._draw_changed()
+
+    def _check_pair(self, first: str, second: str, others: list[list[str]]) -> None:
+        names = {p.name for p in self.data.participants}
+        for name in (first, second):
+            if name not in names:
+                raise InputError("errors.unknown_person", name=name)
+        if first == second:
+            raise InputError("errors.restriction_same")
+        if any(set(pair) == {first, second} for pair in others):
+            raise InputError("errors.restriction_exists")
 
     # -- groups --------------------------------------------------------------
 

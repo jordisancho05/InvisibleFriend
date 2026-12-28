@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Gift** and **Draw**, under the same snowy header. Each step says how it stands (ready, or what is
   missing), and a button at the bottom goes on to the next one. Everything the sections did is
   still here, except trying the draw again once the real one is sent:
-  - *People* also has the pairs and groups who must not draw each other, and each person's row has its
+  - *People* also has the pairs and groups who must not draw each other: a pair can now be edited too,
+    instead of removing it and adding another. Each person's row has its
     own box to tick, whom they must not draw and a button to edit them.
   - *Gift* saves the date and the budget as they are typed, and has the ideas beside them.
   - *Draw* looks everything over before the real send, with a button to change whatever is not right,

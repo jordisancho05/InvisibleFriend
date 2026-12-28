@@ -155,6 +155,20 @@ def test_tags_go_on_to_another_line_when_they_do_not_fit(window: tk.Toplevel) ->
     assert tags.texts == ["Alice", "Bob", "Charlie", "The Smiths"]
 
 
+def test_a_tag_longer_than_the_line_says_that_it_goes_on(window: tk.Toplevel) -> None:
+    """The name of a group can be a long one; with room again, it is whole again."""
+    name = "The people from the office upstairs"
+    tags = Tags(window, ["Bob", name], Fonts(window))
+    shown = tags._tags[1]
+
+    tags._arrange(90)
+    assert str(shown.cget("text")).endswith("…")
+    assert shown.winfo_reqwidth() <= 90
+
+    tags._arrange(1000)
+    assert shown.cget("text") == name
+
+
 class People:
     """A list with a box, a name and a button in each row, which writes down what is done to it."""
 

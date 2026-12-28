@@ -254,9 +254,9 @@ class PeopleView:
         app = self.app
         panel = card(parent)
         panel.pack(fill="both", expand=True)
-        label(panel, app.t("gui.restrictions_title"), app.fonts, "title", "gold", "surface").pack(
-            fill="x", pady=(0, SPACING["sm"])
-        )
+        paragraph(
+            panel, app.t("gui.restrictions_title"), app.fonts, "title", "gold", "surface"
+        ).pack(fill="x", pady=(0, SPACING["sm"]))
         # From the bottom up: in a low window the list of pairs gives up its height,
         # never the buttons and the switch below it.
         self._past_draws_option(panel)
@@ -284,9 +284,8 @@ class PeopleView:
             ).pack(fill="x")  # fmt: skip
         for group in event.groups:
             row, button = self._rule(
-                group.name, ", ".join(group.members), app.t("gui.edit_person"),
-                self._editor(group.name),
-            )  # fmt: skip
+                group.name, ", ".join(group.members), self._group_editor(group.name)
+            )
             self.group_buttons[group.name] = button
             self.rules.offer(
                 row, f"group {group.name}", on_open=button.invoke,
@@ -294,29 +293,34 @@ class PeopleView:
             )  # fmt: skip
         for first, second in event.restrictions:
             row, button = self._rule(
-                app.t("gui.pair", first=first, second=second), "", app.t("gui.remove_pair"),
-                self._pair_remover(first, second),
+                app.t("gui.pair", first=first, second=second), app.t("gui.pair_kind"),
+                self._pair_editor(first, second),
             )  # fmt: skip
             self.pair_buttons[first, second] = button
-            self.rules.offer(row, f"pair {first}\n{second}", on_remove=button.invoke)
+            self.rules.offer(
+                row, f"pair {first}\n{second}", on_open=button.invoke,
+                on_remove=self._unless_busy(self._pair_remover(first, second)),
+            )  # fmt: skip
 
-    def _rule(
-        self, title: str, details: str, action: str, command: Callable[[], object]
-    ) -> tuple[Row, FlatButton]:
-        """A group or a pair, with the button that changes it."""
+    def _rule(self, title: str, details: str, edit: Callable[[], object]) -> tuple[Row, FlatButton]:
+        """A group or a pair, with the button that changes or removes it."""
         fonts = self.app.fonts
         row = tk.Frame(self.area.inner, bg=PALETTE["surface"])
         row.pack(fill="x", pady=(0, SPACING["sm"]), padx=(0, SPACING["xs"]))
-        button = FlatButton(row, action, command, fonts, surface="surface", size="small")
+        button = FlatButton(
+            row, self.app.t("gui.edit_person"), edit, fonts, surface="surface", size="small"
+        )
         button.pack(side="right", anchor="n", padx=(SPACING["sm"], 0))
         self.app.action_buttons.append(button)
         paragraph(row, title, fonts, "section", "text", "surface").pack(fill="x")
-        if details:
-            paragraph(row, details, fonts, "small", "text_muted", "surface").pack(fill="x")
+        paragraph(row, details, fonts, "small", "text_muted", "surface").pack(fill="x")
         return Row("surface", row), button
 
-    def _editor(self, group: str) -> Callable[[], object]:
-        return lambda: self.edit_group(group)
+    def _group_editor(self, name: str) -> Callable[[], object]:
+        return lambda: self.edit_group(name)
+
+    def _pair_editor(self, first: str, second: str) -> Callable[[], object]:
+        return lambda: self.edit_restriction(first, second)
 
     def _pair_remover(self, first: str, second: str) -> Callable[[], object]:
         return lambda: self.remove_restriction(first, second)
@@ -347,18 +351,30 @@ class PeopleView:
             self.app.message(self.app.t("errors.not_enough_people"))
         return enough
 
-    def add_restriction(self) -> RestrictionDialog | None:
+    def _pair_dialog(
+        self, submit: Callable[[str, str], object], pair: tuple[str, str] | None = None
+    ) -> RestrictionDialog:
         app = self.app
-        if not self._enough_people():
-            return None
 
-        def submit(first: str, second: str) -> None:
-            app.controller.add_restriction(first, second)
+        def save(first: str, second: str) -> None:
+            submit(first, second)
             app.refresh()
             app.say(app.t("gui.saved"))
 
-        names = [person.name for person in app.controller.data.participants]
-        return RestrictionDialog(app.root, app.fonts, app.catalog, names, submit)
+        people = [person.name for person in app.controller.data.participants]
+        on_remove = None if pair is None else self._pair_remover(*pair)
+        return RestrictionDialog(app.root, app.fonts, app.catalog, people, save, pair, on_remove)
+
+    def add_restriction(self) -> RestrictionDialog | None:
+        add = self.app.controller.add_restriction
+        return self._pair_dialog(add) if self._enough_people() else None
+
+    def edit_restriction(self, first: str, second: str) -> RestrictionDialog:
+        """Change who is in a pair, or remove it."""
+        pair, controller = (first, second), self.app.controller
+        return self._pair_dialog(
+            lambda one, other: controller.update_restriction(pair, one, other), pair
+        )
 
     def remove_restriction(self, first: str, second: str) -> None:
         """Remove a pair at once: it takes a moment to add it again."""

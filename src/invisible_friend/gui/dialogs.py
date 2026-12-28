@@ -113,7 +113,7 @@ class _FormDialog(ThemedDialog):
         )
         self.remove_button: FlatButton | None = None
         if on_remove is not None:
-            # Far from Save, and it still asks: `on_remove` opens the question.
+            # Far from Save, and `on_remove` still asks when it is much work to redo.
             self.remove_button = FlatButton(
                 row, self.t("gui.remove"), self._closing(on_remove), self.fonts, "danger"
             )
@@ -256,11 +256,24 @@ class RestrictionDialog(_FormDialog):
         catalog: Catalog,
         names: list[str],
         on_submit: Callable[[str, str], object],
+        pair: tuple[str, str] | None = None,
+        on_remove: Callable[[], object] | None = None,
     ) -> None:
-        super().__init__(parent, fonts, catalog, catalog.text("gui.restriction_dialog"))
+        """
+        Build the dialog and show it.
+
+        Args:
+            names: Who can be picked, at least two people
+            on_submit: Called with the two names
+            pair: The pair to edit; None to create one
+            on_remove: Called when the button to remove it is pressed; None for no button
+        """
+        title_key = "gui.restriction_dialog" if pair is None else "gui.restriction_dialog_edit"
+        super().__init__(parent, fonts, catalog, catalog.text(title_key))
         self.on_submit = on_submit
-        self.first = tk.StringVar(self, value=names[0] if names else "")
-        self.second = tk.StringVar(self, value=names[1] if len(names) > 1 else "")
+        first, second = pair or (names[0], names[1])
+        self.first = tk.StringVar(self, value=first)
+        self.second = tk.StringVar(self, value=second)
         for key, variable in (
             ("gui.restriction_first", self.first),
             ("gui.restriction_second", self.second),
@@ -277,7 +290,7 @@ class RestrictionDialog(_FormDialog):
         label(self.body, self.t("gui.restriction_note"), fonts, "small", "text_muted").pack(
             fill="x", pady=(SPACING["md"], 0)
         )
-        self.finish_layout()
+        self.finish_layout(on_remove)
         self.present()
 
     def submit(self) -> None:

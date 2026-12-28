@@ -163,6 +163,40 @@ def test_a_restriction_is_removed_whichever_order_it_is_named(family: GuiControl
     assert saved().restrictions == []
 
 
+def test_a_restriction_is_edited_where_it_is(family: GuiController) -> None:
+    """It keeps its place in the list, and saving it as it was is no mistake."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Diana")
+
+    family.update_restriction(("Bob", "Alice"), "Alice", "Charlie")
+    assert saved().restrictions == [["Alice", "Charlie"], ["Charlie", "Diana"]]
+
+    family.update_restriction(("Charlie", "Diana"), "Charlie", "Diana")
+    assert saved().restrictions == [["Alice", "Charlie"], ["Charlie", "Diana"]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "key"),
+    [
+        ("Alice", "Alice", "errors.restriction_same"),
+        ("Alice", "Nobody", "errors.unknown_person"),
+        ("Diana", "Charlie", "errors.restriction_exists"),
+    ],
+)
+def test_editing_a_restriction_validates_the_pair(
+    family: GuiController, first: str, second: str, key: str
+) -> None:
+    """As when it was added: the one there was stays."""
+    family.add_restriction("Alice", "Bob")
+    family.add_restriction("Charlie", "Diana")
+
+    with pytest.raises(InputError) as excinfo:
+        family.update_restriction(("Alice", "Bob"), first, second)
+
+    assert error_key(excinfo) == key
+    assert family.data.restrictions == [["Alice", "Bob"], ["Charlie", "Diana"]]
+
+
 def test_the_gift_details_are_parsed_from_the_form(controller: GuiController) -> None:
     """Spinboxes and entries hand over strings; an empty maximum means none."""
     controller.set_gift(" 6 ", 1, "20", "")
@@ -803,6 +837,7 @@ def test_the_events_are_listed_with_who_takes_part_and_their_draws(
     "change",
     [
         lambda c: c.add_restriction("Alice", "Bob"),
+        lambda c: c.update_restriction(("Charlie", "Diana"), "Alice", "Bob"),
         lambda c: c.remove_restriction("Charlie", "Diana"),
         lambda c: c.add_person("Eve", "eve@example.com"),
         lambda c: c.remove_person("Diana"),
@@ -812,6 +847,7 @@ def test_the_events_are_listed_with_who_takes_part_and_their_draws(
     ],
     ids=[
         "restriction",
+        "restriction edited",
         "restriction removed",
         "added",
         "removed",
@@ -1300,6 +1336,7 @@ EDITS: dict[str, Callable[[GuiController], object]] = {
     "remove": lambda c: c.remove_person("Alice"),
     "leave out": lambda c: c.toggle_active("Alice"),
     "add pair": lambda c: c.add_restriction("Charlie", "Diana"),
+    "edit pair": lambda c: c.update_restriction(("Alice", "Bob"), "Alice", "Diana"),
     "remove pair": lambda c: c.remove_restriction("Alice", "Bob"),
     "add group": lambda c: c.add_group("Cousins", ["Alice", "Diana"]),
     "edit group": lambda c: c.update_group("Home", "House", ["Bob", "Diana"]),

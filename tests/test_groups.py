@@ -551,8 +551,7 @@ def _texts(widget: tk.Misc) -> list[str]:
 
 def _rules(app: SantaApp) -> list[str]:
     """What the list of groups and pairs says, without its buttons."""
-    buttons = {app.t("gui.edit_person"), app.t("gui.remove_pair")}
-    return [text for text in _texts(app.people.area.inner) if text not in buttons]
+    return [text for text in _texts(app.people.area.inner) if text != app.t("gui.edit_person")]
 
 
 def _status(app: SantaApp) -> str:
@@ -607,15 +606,16 @@ def test_a_group_is_edited_from_the_list(app: SantaApp) -> None:
 
 
 def test_groups_and_pairs_share_the_list_without_mixing(app: SantaApp) -> None:
-    """Each has its own button: a pair goes at once, a group after asking."""
+    """Each says what it is and has its own button: a pair goes at once, a group after asking."""
     app.controller.add_restriction("P1", "P2")
     app.controller.add_restriction("P3", "P4")
     app.controller.add_group("Gil", ["P5", "P6"])
     app.refresh()
     pairs = [app.t("gui.pair", first=a, second=b) for a, b in (("P1", "P2"), ("P3", "P4"))]
-    assert _rules(app) == ["Gil", "P5, P6", *pairs]
+    kind = app.t("gui.pair_kind")
+    assert _rules(app) == ["Gil", "P5, P6", pairs[0], kind, pairs[1], kind]
 
-    app.people.pair_buttons["P1", "P2"].invoke()
+    app.people.remove_restriction("P1", "P2")
     assert app.controller.data.restrictions == [["P3", "P4"]]
     assert list(app.people.pair_buttons) == [("P3", "P4")]
 

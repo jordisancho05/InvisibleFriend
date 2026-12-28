@@ -26,6 +26,7 @@ from invisible_friend.gui.dialogs import (
     ConfirmDialog,
     MessageDialog,
     PersonDialog,
+    RestrictionDialog,
     ThemedDialog,
 )
 from invisible_friend.gui.draw_view import RecordDialog
@@ -115,6 +116,12 @@ def _messages(app: SantaApp) -> list[str]:
         if isinstance(child, MessageDialog)
         for text in _texts(child)
     ]
+
+
+def _pair_window(app: SantaApp) -> RestrictionDialog | None:
+    """The window of a pair, if it is open."""
+    windows = [w for w in app.root.winfo_children() if isinstance(w, RestrictionDialog)]
+    return windows[-1] if windows else None
 
 
 def _question(app: SantaApp) -> ConfirmDialog | None:
@@ -410,7 +417,10 @@ def test_a_pair_and_a_group_have_shortcuts(app: SantaApp) -> None:
     app.controller.add_restriction("Alice", "Charlie")
     app.refresh()
 
-    click(app.people.pair_buttons["Alice", "Charlie"].master)
+    double_click(app.people.pair_buttons["Alice", "Charlie"].master)
+    opened = _pair_window(app)
+    assert opened is not None
+    opened.close()
     press(app.people.rules, "Delete")
     assert app.controller.data.event.restrictions == []
 
@@ -520,7 +530,44 @@ def test_the_restriction_window_adds_a_pair(app: SantaApp) -> None:
 
     assert app.controller.data.restrictions == [["Alice", "Bob"]]
     assert app.t("gui.pair", first="Alice", second="Bob") in _texts(app.content)
+    assert dialog.remove_button is None, "there is nothing to remove yet"
+
+
+def test_a_pair_is_edited_from_the_list(app: SantaApp) -> None:
+    """Its window opens with the two as they are, and explains a mistake inside."""
+    app.controller.add_restriction("Alice", "Bob")
+    app.controller.add_restriction("Bob", "Charlie")
+    app.refresh()
+
     app.people.pair_buttons["Alice", "Bob"].invoke()
+    dialog = _pair_window(app)
+    assert dialog is not None
+    assert (dialog.first.get(), dialog.second.get()) == ("Alice", "Bob")
+    assert dialog.title() == app.t("gui.restriction_dialog_edit")
+
+    dialog.first.set("Charlie")
+    dialog.submit()
+    assert dialog.winfo_exists()
+    assert dialog.error.cget("text") == app.t("errors.restriction_exists")
+
+    dialog.first.set("Alice")
+    dialog.second.set("Charlie")
+    dialog.submit()
+    assert not dialog.winfo_exists()
+    assert app.controller.data.restrictions == [["Alice", "Charlie"], ["Bob", "Charlie"]]
+    assert app.t("gui.pair", first="Alice", second="Charlie") in _texts(app.people.area.inner)
+
+
+def test_a_pair_is_removed_from_its_window(app: SantaApp) -> None:
+    """At once, with no question: it takes a moment to add it again."""
+    app.controller.add_restriction("Alice", "Bob")
+    app.refresh()
+
+    dialog = app.people.edit_restriction("Alice", "Bob")
+    assert dialog.remove_button is not None
+    dialog.remove_button.invoke()
+
+    assert not dialog.winfo_exists()
     assert app.controller.data.restrictions == []
     assert app.people.pair_buttons == {}
 
